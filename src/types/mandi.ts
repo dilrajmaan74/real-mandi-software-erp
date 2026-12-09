@@ -213,6 +213,12 @@ export const PADDY_VARIETIES: string[] = [
   'Other / ਹੋਰ ਕਿਸਮ',
 ];
 
+export interface TruckVarietyItem {
+  variety: string;
+  bags: number;
+  weight_quintals?: number;
+}
+
 export interface LiftingDispatchEntry {
   id: string;
   date_time: string;
@@ -221,7 +227,8 @@ export interface LiftingDispatchEntry {
   purchasing_agency: string;
   seller_sheller_name: string; // Destination Sheller
   crop_type: string;
-  crop_variety?: string; // e.g. PR-126, 1509 Basmati, etc.
+  crop_variety?: string; // e.g. PR-126 or summary "Hybrid (200) + PR-126 (200)"
+  variety_breakdown?: TruckVarietyItem[]; // Multi-variety bags & weight inside one truck
   truck_number: string;
   driver_name?: string;
   driver_mobile?: string;

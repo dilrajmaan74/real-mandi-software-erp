@@ -142,6 +142,10 @@
         "seller_sheller_name": { "type": "string" },
         "crop_type": { "type": "string" },
         "crop_variety": { "type": "string" },
+        "variety_breakdown": {
+          "type": "array",
+          "description": "Multi-variety breakdown (variety, bags, weight_quintals) inside a single truck load"
+        },
         "truck_number": { "type": "string" },
         "driver_name": { "type": "string" },
         "driver_mobile": { "type": "string" },

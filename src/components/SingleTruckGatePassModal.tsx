@@ -17,7 +17,12 @@ import {
 } from 'lucide-react';
 import { toJpeg } from 'html-to-image';
 import jsPDF from 'jspdf';
-import { computePrivateDispatchAmount, isPrivateDirectLifting } from '../lib/mandiStockReconciliation';
+import {
+  computePrivateDispatchAmount,
+  formatVarietySummary,
+  getEntryVarietyBreakdown,
+  isPrivateDirectLifting,
+} from '../lib/mandiStockReconciliation';
 
 interface SingleTruckGatePassModalProps {
   isOpen: boolean;
@@ -122,6 +127,12 @@ export const SingleTruckGatePassModal: React.FC<SingleTruckGatePassModalProps> =
   const pendingYardQtl = Number(((entry.pending_yard_bags || 0) * 0.375).toFixed(2));
   const isDelivered = entry.delivery_status === 'Delivered';
   const isPrivateDirect = isPrivateDirectLifting(entry);
+  const varietyBreakdown = getEntryVarietyBreakdown(entry);
+  const hasMultiVariety = varietyBreakdown.length > 1;
+  const varietySummary = formatVarietySummary(
+    varietyBreakdown,
+    entry.crop_variety || entry.crop_type || 'PR-126'
+  );
   const privateTotalAmount =
     Number(entry.private_total_amount) ||
     computePrivateDispatchAmount(autoWeightQtl, Number(entry.private_rate_per_qtl || 0));
@@ -380,7 +391,16 @@ export const SingleTruckGatePassModal: React.FC<SingleTruckGatePassModalProps> =
 *ਰਵਾਨਗੀ ਮਿਤੀ ਤੇ ਸਮਾਂ:* ${formattedDateTime}
 -----------------------------
 *ਖਰੀਦ ਏਜੰਸੀ:* ${entry.purchasing_agency}
-*ਫਸਲ ਦੀ ਕਿਸਮ:* ${entry.crop_variety || entry.crop_type || 'Paddy Grade A'}
+*ਫਸਲ ਦੀ ਕਿਸਮ:* ${varietySummary}${
+      hasMultiVariety
+        ? `\n${varietyBreakdown
+            .map(
+              (v, i) =>
+                `  ${i + 1}. ${v.variety}: ${v.bags} Bags (${(v.weight_quintals || Number((v.bags * 0.375).toFixed(2))).toFixed(2)} Qtl)`
+            )
+            .join('\n')}`
+        : ''
+    }
 *ਮੰਜ਼ਿਲ ਸ਼ੈਲਰ:* ${entry.seller_sheller_name}
 *ਗੋਦਾਮ / ਪਲਾਂਟ:* ${entry.destination_godown || entry.seller_sheller_name}
 -----------------------------
@@ -767,10 +787,10 @@ ${firmInfo.name}
                     <span className="text-gray-600">ਫਸਲ:</span>
                     <span className="font-bold text-black">{entry.crop_type || 'ਝੋਨਾ (Paddy)'}</span>
                   </div>
-                  <div className="flex justify-between">
-                    <span className="text-gray-600">ਕਿਸਮ:</span>
-                    <span className="font-bold text-black font-mono bg-gray-200 px-1 rounded">
-                      {entry.crop_variety || 'PR-126'}
+                  <div className="flex justify-between gap-1">
+                    <span className="text-gray-600 shrink-0">ਕਿਸਮ:</span>
+                    <span className="font-bold text-black font-mono bg-gray-200 px-1 rounded text-right leading-tight">
+                      {varietySummary}
                     </span>
                   </div>
                 </div>
@@ -807,6 +827,34 @@ ${firmInfo.name}
               </div>
 
             </div>
+
+            {/* 3B. Multi-Variety Breakdown Strip (when multiple varieties or explicit breakdown present) */}
+            {(hasMultiVariety || (entry.variety_breakdown && entry.variety_breakdown.length > 0)) && (
+              <div className="p-1.5 bg-amber-50 border border-black rounded-xl text-[10px]">
+                <div className="flex items-center justify-between border-b border-gray-400 pb-0.5 mb-1">
+                  <span className="font-black text-black flex items-center gap-1 uppercase">
+                    <Wheat className="w-3 h-3 text-amber-800" />
+                    <span>ਟਰੱਕ ਵਿੱਚ ਲੱਦੀਆਂ ਝੋਨੇ ਦੀਆਂ ਕਿਸਮਾਂ (Paddy Variety Breakdown):</span>
+                  </span>
+                  <span className="font-mono font-bold text-black">
+                    {varietyBreakdown.length} ਕਿਸਮਾਂ • ਕੁੱਲ {varietyBreakdown.reduce((s, v) => s + (Number(v.bags) || 0), 0)} ਗੱਟੇ
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 font-mono">
+                  {varietyBreakdown.map((v, idx) => (
+                    <div
+                      key={`${v.variety}-${idx}`}
+                      className="px-2 py-1 bg-white border border-gray-400 rounded-lg flex items-center justify-between"
+                    >
+                      <span className="font-sans font-black text-black">{idx + 1}. {v.variety}</span>
+                      <span className="font-bold text-black">
+                        {v.bags} ਬੈਗ ({(v.weight_quintals || Number((v.bags * 0.375).toFixed(2))).toFixed(2)}Q)
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* 4. Loaded Bags and Weights Micro-Breakdown Table */}
             <div className="space-y-1">

@@ -8,6 +8,7 @@ import {
   ARHTIA_FIRMS, 
   MANDI_LOCATIONS,
   TruckMaster,
+  TruckVarietyItem,
   PADDY_VARIETIES
 } from '../types/mandi';
 import { 
@@ -54,7 +55,10 @@ import {
   buildShellerWisePrivateSummary,
   computeAvailableYardStockUpToDate,
   computePrivateDispatchAmount,
+  entryMatchesVarietyFilter,
   extractEntryDate,
+  formatVarietySummary,
+  getEntryVarietyBreakdown,
   isPrivateDirectLifting,
 } from '../lib/mandiStockReconciliation';
 import { SingleTruckGatePassModal } from './SingleTruckGatePassModal';
@@ -138,6 +142,9 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
   const [selectedSheller, setSelectedSheller] = useState(shellers[0]?.name || 'Guru Nanak Rice Mill');
   const [cropType, setCropType] = useState('Paddy Grade A');
   const [cropVariety, setCropVariety] = useState<string>(PADDY_VARIETIES[0]);
+  const [varietyRows, setVarietyRows] = useState<{ variety: string; bags: number | '' }[]>([
+    { variety: PADDY_VARIETIES[0], bags: '' },
+  ]);
   const [truckNo, setTruckNo] = useState('');
   const [driverName, setDriverName] = useState('');
   const [driverMobile, setDriverMobile] = useState('');
@@ -217,11 +224,20 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
   const [challanNo, setChallanNo] = useState(`CH-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`);
 
   // Total Bags & Auto Quintal Calculation (400 bags = 150.00 Qtl => 0.375 qtl/bag)
-  const totalBagsLifted = bagCategory === 'new' 
-    ? Number(newBags || 0) 
-    : bagCategory === 'old' 
-    ? Number(oldBags || 0) 
-    : Number(newBags || 0) + Number(oldBags || 0);
+  const totalBardanaBags =
+    bagCategory === 'new'
+      ? Number(newBags || 0)
+      : bagCategory === 'old'
+      ? Number(oldBags || 0)
+      : Number(newBags || 0) + Number(oldBags || 0);
+
+  const totalVarietyBags = varietyRows.reduce(
+    (sum, r) => sum + (Number(r.bags) || 0),
+    0
+  );
+
+  // If Bardana bags are entered, use Bardana total; if only multi-variety bags are entered, use Variety total
+  const totalBagsLifted = totalBardanaBags > 0 ? totalBardanaBags : totalVarietyBags;
 
   const autoWeightQuintals = Number((totalBagsLifted * 0.375).toFixed(2));
   const effectiveWeightQtl =
@@ -310,9 +326,64 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
     }
 
     if (totalBagsLifted <= 0) {
-      setModalError('ਕਿਰਪਾ ਕਰਕੇ ਲੱਦੇ ਗਏ ਗੱਟਿਆਂ ਦੀ ਗਿਣਤੀ ਭਰੋ।');
+      setModalError('ਕਿਰਪਾ ਕਰਕੇ ਲੱਦੇ ਗਏ ਗੱਟਿਆਂ ਦੀ ਗਿਣਤੀ ਭਰੋ (ਵਰਾਇਟੀ ਜਾਂ ਬਾਰਦਾਨਾ ਗੱਟੇ)।');
       return;
     }
+
+    if (totalVarietyBags > 0 && totalBardanaBags > 0 && totalVarietyBags !== totalBardanaBags) {
+      setModalError(
+        `ਵਰਾਇਟੀ ਗੱਟਿਆਂ ਦਾ ਜੋੜ (${totalVarietyBags}) ਅਤੇ ਬਾਰਦਾਨਾ ਗੱਟਿਆਂ ਦਾ ਜੋੜ (${totalBardanaBags}) ਬਰਾਬਰ ਹੋਣਾ ਚਾਹੀਦਾ ਹੈ।`
+      );
+      return;
+    }
+
+    // Build normalized multi-variety breakdown (merge duplicate varieties if any)
+    const mergedVarieties = new Map<string, number>();
+    for (const r of varietyRows) {
+      const vName = r.variety?.trim();
+      const vBags = Number(r.bags || 0);
+      if (vName && vBags > 0) {
+        mergedVarieties.set(vName, (mergedVarieties.get(vName) || 0) + vBags);
+      }
+    }
+
+    const normalizedBreakdown: TruckVarietyItem[] =
+      mergedVarieties.size > 0
+        ? Array.from(mergedVarieties.entries()).map(([variety, bags]) => ({
+            variety,
+            bags,
+            weight_quintals: Number((bags * 0.375).toFixed(2)),
+          }))
+        : [
+            {
+              variety: varietyRows[0]?.variety || cropVariety || PADDY_VARIETIES[0],
+              bags: totalBagsLifted,
+              weight_quintals: effectiveWeightQtl,
+            },
+          ];
+
+    const summaryVarietyLabel = formatVarietySummary(
+      normalizedBreakdown,
+      varietyRows[0]?.variety || cropVariety
+    );
+
+    const resolvedNewBags =
+      bagCategory === 'old'
+        ? 0
+        : totalBardanaBags > 0
+        ? Number(newBags || 0)
+        : bagCategory === 'new'
+        ? totalBagsLifted
+        : 0;
+
+    const resolvedOldBags =
+      bagCategory === 'new'
+        ? 0
+        : totalBardanaBags > 0
+        ? Number(oldBags || 0)
+        : bagCategory === 'old'
+        ? totalBagsLifted
+        : 0;
 
     const isPrivate = dispatchMode === 'private_direct';
     const computedPendingYard =
@@ -341,15 +412,16 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
       dispatch_mode: dispatchMode,
       seller_sheller_name: selectedSheller,
       crop_type: cropType,
-      crop_variety: cropVariety,
+      crop_variety: summaryVarietyLabel,
+      variety_breakdown: normalizedBreakdown,
       truck_number: truckNo.trim().toUpperCase(),
       driver_name: driverName.trim() || '',
       driver_mobile: driverMobile.trim() || '',
       truck_photo: truckPhoto || '',
       destination_godown: godown.trim() || selectedSheller,
       bag_category: bagCategory,
-      new_bags: bagCategory === 'old' ? 0 : Number(newBags || 0),
-      old_bags: bagCategory === 'new' ? 0 : Number(oldBags || 0),
+      new_bags: resolvedNewBags,
+      old_bags: resolvedOldBags,
       bags_lifted: totalBagsLifted,
       weight_quintals: effectiveWeightQtl,
       pending_yard_bags: computedPendingYard,
@@ -395,6 +467,8 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
     setPrivateRatePerQtl('');
     setPrivateAmountReceived('');
     setPrivateBuyerNotes('');
+    setCropVariety(PADDY_VARIETIES[0]);
+    setVarietyRows([{ variety: PADDY_VARIETIES[0], bags: '' }]);
     setModalError(null);
     setChallanNo(`CH-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`);
   };
@@ -417,6 +491,8 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
     setPrivateRatePerQtl('');
     setPrivateAmountReceived('');
     setPrivateBuyerNotes('');
+    setCropVariety(PADDY_VARIETIES[0]);
+    setVarietyRows([{ variety: PADDY_VARIETIES[0], bags: '' }]);
     setChallanNo(
       mode === 'private_direct'
         ? `PVT-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`
@@ -459,12 +535,48 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
     e.preventDefault();
     if (!editingEntry) return;
 
+    const rawBreakdown = editingEntry.variety_breakdown || [];
+    const mergedMap = new Map<string, number>();
+    for (const r of rawBreakdown) {
+      const vName = r.variety?.trim();
+      const vBags = Number(r.bags) || 0;
+      if (vName && vBags > 0) {
+        mergedMap.set(vName, (mergedMap.get(vName) || 0) + vBags);
+      }
+    }
+
     const tot = Number(editingEntry.bags_lifted || 0);
-    const calculatedWeight = editingEntry.weight_quintals || Number((tot * 0.375).toFixed(2));
+    const cleanedBreakdown: TruckVarietyItem[] =
+      mergedMap.size > 0
+        ? Array.from(mergedMap.entries()).map(([variety, bags]) => ({
+            variety,
+            bags,
+            weight_quintals: Number((bags * 0.375).toFixed(2)),
+          }))
+        : [
+            {
+              variety:
+                rawBreakdown[0]?.variety ||
+                editingEntry.crop_variety ||
+                editingEntry.crop_type ||
+                PADDY_VARIETIES[0],
+              bags: tot,
+              weight_quintals:
+                editingEntry.weight_quintals || Number((tot * 0.375).toFixed(2)),
+            },
+          ];
+
+    const varietyBagsSum = cleanedBreakdown.reduce((s, r) => s + (Number(r.bags) || 0), 0);
+    const finalTotalBags = tot > 0 ? tot : varietyBagsSum;
+    const calculatedWeight =
+      editingEntry.weight_quintals || Number((finalTotalBags * 0.375).toFixed(2));
 
     const updated: LiftingDispatchEntry = {
       ...editingEntry,
+      bags_lifted: finalTotalBags,
       weight_quintals: calculatedWeight,
+      variety_breakdown: cleanedBreakdown,
+      crop_variety: formatVarietySummary(cleanedBreakdown, editingEntry.crop_variety),
     };
 
     if (editingEntry.truck_number) {
@@ -511,6 +623,8 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
         e.purchasing_agency.toLowerCase().includes(q) ||
         e.challan_no.toLowerCase().includes(q) ||
         (e.crop_variety && e.crop_variety.toLowerCase().includes(q)) ||
+        (e.variety_breakdown &&
+          e.variety_breakdown.some((v) => v.variety.toLowerCase().includes(q))) ||
         (e.seller_sheller_name && e.seller_sheller_name.toLowerCase().includes(q)) ||
         (e.destination_godown && e.destination_godown.toLowerCase().includes(q)) ||
         (e.mandi_name && e.mandi_name.toLowerCase().includes(q));
@@ -544,9 +658,7 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
           ? isPrivate
           : e.purchasing_agency.toLowerCase().includes(agencyFilter.toLowerCase());
 
-      const matchVariety = 
-        varietyFilter === 'All' ? true :
-        Boolean(e.crop_variety && e.crop_variety.toLowerCase().includes(varietyFilter.toLowerCase()));
+      const matchVariety = entryMatchesVarietyFilter(e, varietyFilter);
 
       const matchBagType = 
         bagTypeFilter === 'All' ? true :
@@ -1247,11 +1359,27 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
                           {item.purchasing_agency}
                         </div>
                       )}
-                      <div className="mt-0.5">
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-bold text-[10px] bg-amber-50 text-amber-900 border border-amber-200">
-                          <Wheat className="w-3 h-3 text-amber-600" />
-                          <span>{item.crop_variety || item.crop_type || 'Paddy Grade A'}</span>
-                        </span>
+                      <div className="mt-1 flex flex-wrap gap-1">
+                        {item.variety_breakdown && item.variety_breakdown.length > 1 ? (
+                          item.variety_breakdown.map((vb, vIdx) => (
+                            <span
+                              key={`${vb.variety}-${vIdx}`}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-bold text-[10px] bg-amber-50 text-amber-950 border border-amber-300"
+                            >
+                              <Wheat className="w-3 h-3 text-amber-600 shrink-0" />
+                              <span>{vb.variety}: {vb.bags} ਬੈਗ</span>
+                            </span>
+                          ))
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-bold text-[10px] bg-amber-50 text-amber-900 border border-amber-200">
+                            <Wheat className="w-3 h-3 text-amber-600" />
+                            <span>
+                              {item.variety_breakdown && item.variety_breakdown.length === 1
+                                ? `${item.variety_breakdown[0].variety}${item.variety_breakdown[0].bags > 0 ? ` (${item.variety_breakdown[0].bags})` : ''}`
+                                : item.crop_variety || item.crop_type || 'Paddy Grade A'}
+                            </span>
+                          </span>
+                        )}
                       </div>
                     </td>
 
@@ -1355,7 +1483,12 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
                           ਤਸਦੀਕ
                         </button>
                         <button
-                          onClick={() => setEditingEntry({ ...item })}
+                          onClick={() =>
+                            setEditingEntry({
+                              ...item,
+                              variety_breakdown: getEntryVarietyBreakdown(item),
+                            })
+                          }
                           title="ਪੂਰੀ ਐਂਟਰੀ ਐਡਿਟ ਕਰੋ"
                           className="p-1 text-blue-600 hover:text-blue-800 hover:bg-blue-50 rounded cursor-pointer"
                         >
@@ -1543,25 +1676,118 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
                 </div>
               </div>
 
-              {/* Paddy Variety Dropdown */}
-              <div className="p-3 bg-amber-50/70 border border-amber-200 rounded-xl">
-                <label className="block text-amber-950 font-bold mb-1 flex items-center gap-1.5">
-                  <Wheat className="w-4 h-4 text-amber-700" />
-                  <span>ਝੋਨੇ ਦੀ ਕਿਸਮ / ਵਰਾਇਟੀ (Paddy Variety - ਕਿਹੜਾ ਮਾਲ ਗਿਆ):</span>
-                </label>
-                <select
-                  value={cropVariety}
-                  onChange={(e) => setCropVariety(e.target.value)}
-                  className="w-full p-2.5 bg-white border border-amber-300 rounded-xl font-bold text-amber-950 text-xs"
-                >
-                  {PADDY_VARIETIES.map((v) => (
-                    <option key={v} value={v}>
-                      {v}
-                    </option>
-                  ))}
-                </select>
-                <p className="text-[10px] text-amber-800 mt-1">
-                  ਇਹ ਵਰਾਇਟੀ ਟਰੱਕ ਚਲਾਨ ਅਤੇ ਲਿਸਟ ਵਿੱਚ ਸਾਫ਼ ਦਿਖਾਈ ਦੇਵੇਗੀ ਤਾਂ ਜੋ ਪਤਾ ਲੱਗ ਸਕੇ ਕਿਸ ਟਰੱਕ ਵਿੱਚ ਕਿਹੜਾ ਮਾਲ ਗਿਆ।
+              {/* Multi-Variety Paddy Breakdown */}
+              <div className="p-3 bg-amber-50/70 border border-amber-200 rounded-xl space-y-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <label className="text-amber-950 font-bold flex items-center gap-1.5">
+                    <Wheat className="w-4 h-4 text-amber-700" />
+                    <span>ਝੋਨੇ ਦੀ ਕਿਸਮ / ਵਰਾਇਟੀ (Multi-Variety - ਕਿਹੜਾ ਮਾਲ ਗਿਆ):</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const used = new Set(varietyRows.map((r) => r.variety));
+                      const nextDefault =
+                        PADDY_VARIETIES.find((v) => !used.has(v)) || PADDY_VARIETIES[0];
+                      setVarietyRows((prev) => [...prev, { variety: nextDefault, bags: '' }]);
+                    }}
+                    className="px-2.5 py-1 bg-amber-700 hover:bg-amber-800 text-white font-bold rounded-lg text-[11px] flex items-center gap-1 cursor-pointer shadow-2xs"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>ਹੋਰ ਵਰਾਇਟੀ ਜੋੜੋ (Add Variety)</span>
+                  </button>
+                </div>
+
+                <div className="space-y-2">
+                  {varietyRows.map((row, idx) => {
+                    const rowBags = Number(row.bags || 0);
+                    const rowQtl = Number((rowBags * 0.375).toFixed(2));
+                    return (
+                      <div
+                        key={idx}
+                        className="grid grid-cols-12 gap-2 items-center bg-white p-2 rounded-xl border border-amber-200"
+                      >
+                        <div className="col-span-6">
+                          <span className="block text-[9.5px] font-bold text-gray-500 mb-0.5">
+                            ਕਿਸਮ {varietyRows.length > 1 ? `#${idx + 1}` : ''}:
+                          </span>
+                          <select
+                            value={row.variety}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setVarietyRows((prev) =>
+                                prev.map((item, i) => (i === idx ? { ...item, variety: val } : item))
+                              );
+                              if (idx === 0) setCropVariety(val);
+                            }}
+                            className="w-full p-2 bg-amber-50/50 border border-amber-300 rounded-lg font-bold text-amber-950 text-xs"
+                          >
+                            {PADDY_VARIETIES.map((v) => (
+                              <option key={v} value={v}>
+                                {v}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div className="col-span-4">
+                          <span className="block text-[9.5px] font-bold text-gray-500 mb-0.5">
+                            ਗੱਟੇ (Bags{varietyRows.length === 1 ? ' - Optional' : ' *'}):
+                          </span>
+                          <input
+                            type="number"
+                            min="0"
+                            value={row.bags}
+                            onChange={(e) => {
+                              const val = e.target.value === '' ? '' : Math.max(0, Number(e.target.value));
+                              setVarietyRows((prev) =>
+                                prev.map((item, i) => (i === idx ? { ...item, bags: val } : item))
+                              );
+                            }}
+                            placeholder={varietyRows.length === 1 ? 'e.g. 200' : 'ਗੱਟੇ ਭਰੋ'}
+                            className="w-full p-2 bg-white border border-amber-300 rounded-lg font-mono font-bold text-purple-950 text-xs"
+                          />
+                        </div>
+
+                        <div className="col-span-2 flex flex-col items-end justify-center">
+                          <span className="text-[10px] font-mono font-bold text-emerald-800">
+                            {rowBags > 0 ? `${rowQtl.toFixed(1)}Q` : '—'}
+                          </span>
+                          {varietyRows.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setVarietyRows((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                              className="mt-0.5 text-rose-600 hover:text-rose-800 text-[10px] font-bold flex items-center gap-0.5 cursor-pointer"
+                              title="ਇਹ ਕਿਸਮ ਹਟਾਓ"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>ਹਟਾਓ</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {totalVarietyBags > 0 && (
+                  <div className="flex items-center justify-between text-[11px] bg-amber-100/80 border border-amber-300 rounded-lg px-2.5 py-1.5 font-bold text-amber-950">
+                    <span>
+                      ਕੁੱਲ ਵਰਾਇਟੀ ਗੱਟੇ: <b className="font-mono">{totalVarietyBags} Bags</b> ({(totalVarietyBags * 0.375).toFixed(2)} Qtl)
+                    </span>
+                    <span className="text-[10px] font-mono text-amber-900 truncate max-w-[55%]">
+                      {varietyRows
+                        .filter((r) => Number(r.bags || 0) > 0)
+                        .map((r) => `${r.variety}: ${r.bags}`)
+                        .join(' + ')}
+                    </span>
+                  </div>
+                )}
+
+                <p className="text-[10px] text-amber-800">
+                  ਇੱਕ ਟਰੱਕ ਵਿੱਚ ਇੱਕ ਤੋਂ ਵੱਧ ਕਿਸਮਾਂ (ਜਿਵੇਂ 200 Hybrid + 200 PR-126) ਜੋੜਨ ਲਈ <b>+ ਹੋਰ ਵਰਾਇਟੀ ਜੋੜੋ</b> ਦਬਾਓ।
                 </p>
               </div>
 
@@ -1846,6 +2072,56 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
                     </div>
                   )}
                 </div>
+
+                {/* Quick Sync from Multi-Variety Bags to Bardana Class */}
+                {totalVarietyBags > 0 && totalBardanaBags !== totalVarietyBags && (
+                  <div className="p-2 bg-amber-50 border border-amber-300 rounded-lg flex items-center justify-between flex-wrap gap-1.5 text-[10.5px]">
+                    <span className="font-bold text-amber-950">
+                      {totalBardanaBags > 0
+                        ? `⚠️ ਬਾਰਦਾਨਾ (${totalBardanaBags}) ਅਤੇ ਵਰਾਇਟੀ (${totalVarietyBags}) ਗੱਟੇ ਮਿਲਾਓ:`
+                        : `💡 ਵਰਾਇਟੀ ਅਨੁਸਾਰ ${totalVarietyBags} ਗੱਟੇ A/B Class ਵਿੱਚ ਭਰੋ (ਜਾਂ ਖਾਲੀ ਛੱਡੋ):`}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBagCategory('new');
+                          setNewBags(totalVarietyBags);
+                          setOldBags('');
+                        }}
+                        className="px-2 py-0.5 bg-blue-700 hover:bg-blue-800 text-white font-bold rounded cursor-pointer"
+                      >
+                        ਸਾਰੇ A-Class ({totalVarietyBags})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBagCategory('old');
+                          setOldBags(totalVarietyBags);
+                          setNewBags('');
+                        }}
+                        className="px-2 py-0.5 bg-amber-700 hover:bg-amber-800 text-white font-bold rounded cursor-pointer"
+                      >
+                        ਸਾਰੇ B-Class ({totalVarietyBags})
+                      </button>
+                      {totalVarietyBags >= 2 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const halfA = Math.ceil(totalVarietyBags / 2);
+                            const halfB = totalVarietyBags - halfA;
+                            setBagCategory('both');
+                            setNewBags(halfA);
+                            setOldBags(halfB);
+                          }}
+                          className="px-2 py-0.5 bg-purple-800 hover:bg-purple-900 text-white font-bold rounded cursor-pointer"
+                        >
+                          50/50 (A+B)
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 {/* Auto Qtl Banner + Custom Dharam Kanda Weight Override */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 p-2.5 bg-white rounded-lg border border-purple-200 text-xs items-center">
@@ -2229,7 +2505,7 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
+                  <div className="sm:col-span-2">
                     <label className="block text-gray-600 font-semibold mb-1">ਖਰੀਦ ਏਜੰਸੀ (Agency):</label>
                     <select
                       value={
@@ -2269,20 +2545,112 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
                       </option>
                     </select>
                   </div>
-                  <div>
-                    <label className="block text-amber-950 font-bold mb-1 flex items-center gap-1">
-                      <Wheat className="w-3.5 h-3.5 text-amber-600" />
-                      <span>ਝੋਨੇ ਦੀ ਕਿਸਮ / ਵਰਾਇਟੀ (Paddy Variety):</span>
-                    </label>
-                    <select
-                      value={editingEntry.crop_variety || editingEntry.crop_type || PADDY_VARIETIES[0]}
-                      onChange={(e) => setEditingEntry({ ...editingEntry, crop_variety: e.target.value })}
-                      className="w-full p-2 bg-amber-50 border border-amber-300 rounded-xl font-bold text-amber-950"
-                    >
-                      {PADDY_VARIETIES.map((v) => (
-                        <option key={v} value={v}>{v}</option>
+                  <div className="sm:col-span-2 p-2.5 bg-amber-50/70 border border-amber-200 rounded-xl space-y-2">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <label className="text-amber-950 font-bold flex items-center gap-1">
+                        <Wheat className="w-3.5 h-3.5 text-amber-700" />
+                        <span>ਝੋਨੇ ਦੀਆਂ ਕਿਸਮਾਂ / ਵਰਾਇਟੀ (Multi-Variety Breakdown):</span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const current = editingEntry.variety_breakdown || getEntryVarietyBreakdown(editingEntry);
+                          const used = new Set(current.map((r) => r.variety));
+                          const nextDefault =
+                            PADDY_VARIETIES.find((v) => !used.has(v)) || PADDY_VARIETIES[0];
+                          const nextList = [...current, { variety: nextDefault, bags: 0, weight_quintals: 0 }];
+                          setEditingEntry({
+                            ...editingEntry,
+                            variety_breakdown: nextList,
+                          });
+                        }}
+                        className="px-2 py-1 bg-amber-700 hover:bg-amber-800 text-white font-bold rounded-lg text-[10.5px] flex items-center gap-1 cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>ਹੋਰ ਵਰਾਇਟੀ ਜੋੜੋ</span>
+                      </button>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      {(editingEntry.variety_breakdown && editingEntry.variety_breakdown.length > 0
+                        ? editingEntry.variety_breakdown
+                        : getEntryVarietyBreakdown(editingEntry)
+                      ).map((row, idx, arr) => (
+                        <div key={idx} className="grid grid-cols-12 gap-2 items-center bg-white p-1.5 rounded-lg border border-amber-200">
+                          <div className="col-span-6">
+                            <select
+                              value={row.variety}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                const next = arr.map((r, i) => (i === idx ? { ...r, variety: val } : r));
+                                setEditingEntry({
+                                  ...editingEntry,
+                                  variety_breakdown: next,
+                                  crop_variety: formatVarietySummary(next, val),
+                                });
+                              }}
+                              className="w-full p-1.5 bg-amber-50/50 border border-amber-300 rounded-lg font-bold text-amber-950 text-xs"
+                            >
+                              {PADDY_VARIETIES.map((v) => (
+                                <option key={v} value={v}>{v}</option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="col-span-4">
+                            <input
+                              type="number"
+                              min="0"
+                              value={row.bags}
+                              onChange={(e) => {
+                                const b = Math.max(0, Number(e.target.value) || 0);
+                                const next = arr.map((r, i) =>
+                                  i === idx
+                                    ? { ...r, bags: b, weight_quintals: Number((b * 0.375).toFixed(2)) }
+                                    : r
+                                );
+                                const totVariety = next.reduce((s, r) => s + (Number(r.bags) || 0), 0);
+                                const shouldSyncTotal =
+                                  (editingEntry.new_bags || 0) === 0 && (editingEntry.old_bags || 0) === 0;
+                                setEditingEntry({
+                                  ...editingEntry,
+                                  variety_breakdown: next,
+                                  crop_variety: formatVarietySummary(next, editingEntry.crop_variety),
+                                  ...(shouldSyncTotal && totVariety > 0
+                                    ? {
+                                        bags_lifted: totVariety,
+                                        weight_quintals: Number((totVariety * 0.375).toFixed(2)),
+                                      }
+                                    : {}),
+                                });
+                              }}
+                              className="w-full p-1.5 bg-white border border-amber-300 rounded-lg font-mono font-bold text-purple-950 text-xs"
+                            />
+                          </div>
+                          <div className="col-span-2 flex items-center justify-end gap-1">
+                            <span className="text-[10px] font-mono font-bold text-emerald-800">
+                              {((Number(row.bags) || 0) * 0.375).toFixed(1)}Q
+                            </span>
+                            {arr.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const next = arr.filter((_, i) => i !== idx);
+                                  setEditingEntry({
+                                    ...editingEntry,
+                                    variety_breakdown: next,
+                                    crop_variety: formatVarietySummary(next, editingEntry.crop_variety),
+                                  });
+                                }}
+                                className="text-rose-600 hover:text-rose-800 cursor-pointer p-0.5"
+                                title="ਹਟਾਓ"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
                       ))}
-                    </select>
+                    </div>
                   </div>
                 </div>
 
@@ -2730,7 +3098,9 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
                             {item.purchasing_agency}
                           </td>
                           <td className="p-2 border-r border-gray-200 font-sans font-bold text-[10px] text-amber-900">
-                            {item.crop_variety || item.crop_type || 'Paddy Grade A'}
+                            {item.variety_breakdown && item.variety_breakdown.length > 1
+                              ? item.variety_breakdown.map((v) => `${v.variety} (${v.bags})`).join(', ')
+                              : item.crop_variety || item.crop_type || 'Paddy Grade A'}
                           </td>
                           <td className="p-2 border-r border-gray-200 text-right font-bold text-blue-900">
                             {item.new_bags || 0}

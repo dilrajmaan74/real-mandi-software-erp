@@ -6,6 +6,7 @@ import {
   AgencyPurchaseEntry, 
   LiftingDispatchEntry 
 } from '../types/mandi';
+import { formatVarietySummary } from './mandiStockReconciliation';
 
 const SHEETS_API_BASE = 'https://sheets.googleapis.com/v4/spreadsheets';
 
@@ -361,6 +362,12 @@ export function purchaseToRow(entry: AgencyPurchaseEntry): any[] {
 }
 
 export function liftingToRow(entry: LiftingDispatchEntry): any[] {
+  const varietyLabel =
+    entry.variety_breakdown && entry.variety_breakdown.length > 0
+      ? `${entry.crop_type} [${formatVarietySummary(entry.variety_breakdown, entry.crop_variety)}]`
+      : entry.crop_variety
+      ? `${entry.crop_type} (${entry.crop_variety})`
+      : entry.crop_type;
   return [
     entry.id,
     entry.date_time,
@@ -368,7 +375,7 @@ export function liftingToRow(entry: LiftingDispatchEntry): any[] {
     entry.mandi_name || 'Dana Mandi',
     entry.purchasing_agency,
     entry.seller_sheller_name || entry.destination_godown || 'Agency Godown',
-    entry.crop_type,
+    varietyLabel,
     entry.truck_number,
     entry.driver_name ? `${entry.driver_name} (${entry.driver_mobile || ''})` : (entry.driver_mobile || 'N/A'),
     entry.bags_lifted,

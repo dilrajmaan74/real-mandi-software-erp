@@ -2,9 +2,72 @@ import {
   AgencyPurchaseEntry,
   CropArrivalEntry,
   LiftingDispatchEntry,
+  TruckVarietyItem,
 } from '../types/mandi';
 
 export const PRIVATE_DIRECT_AGENCY_LABEL = 'Private Sheller (No Boli / ਬਿਨਾਂ ਬੋਲੀ)';
+
+export function getEntryVarietyBreakdown(
+  entry: Pick<LiftingDispatchEntry, 'variety_breakdown' | 'crop_variety' | 'crop_type' | 'bags_lifted' | 'weight_quintals'>
+): TruckVarietyItem[] {
+  if (entry.variety_breakdown && entry.variety_breakdown.length > 0) {
+    return entry.variety_breakdown
+      .filter((item) => item && item.variety)
+      .map((item) => {
+        const bags = Number(item.bags) || 0;
+        const weight =
+          Number(item.weight_quintals) > 0
+            ? Number(item.weight_quintals)
+            : Number((bags * 0.375).toFixed(2));
+        return {
+          variety: item.variety,
+          bags,
+          weight_quintals: weight,
+        };
+      });
+  }
+  const bags = Number(entry.bags_lifted) || 0;
+  const qtl =
+    Number(entry.weight_quintals) > 0
+      ? Number(entry.weight_quintals)
+      : Number((bags * 0.375).toFixed(2));
+  return [
+    {
+      variety: entry.crop_variety || entry.crop_type || 'PR-126',
+      bags,
+      weight_quintals: qtl,
+    },
+  ];
+}
+
+export function formatVarietySummary(
+  breakdown: TruckVarietyItem[],
+  fallbackVariety?: string
+): string {
+  const valid = breakdown.filter((b) => b.variety && (Number(b.bags) > 0 || breakdown.length === 1));
+  if (valid.length === 0) return fallbackVariety || 'PR-126';
+  if (valid.length === 1) {
+    return valid[0].variety;
+  }
+  return valid.map((b) => `${b.variety} (${Number(b.bags) || 0})`).join(' + ');
+}
+
+export function entryMatchesVarietyFilter(
+  entry: Pick<LiftingDispatchEntry, 'variety_breakdown' | 'crop_variety' | 'crop_type'>,
+  varietyFilter: string
+): boolean {
+  if (!varietyFilter || varietyFilter === 'All') return true;
+  const q = varietyFilter.toLowerCase();
+  if (entry.variety_breakdown && entry.variety_breakdown.length > 0) {
+    if (entry.variety_breakdown.some((v) => v.variety.toLowerCase().includes(q))) {
+      return true;
+    }
+  }
+  return Boolean(
+    (entry.crop_variety && entry.crop_variety.toLowerCase().includes(q)) ||
+      (entry.crop_type && entry.crop_type.toLowerCase().includes(q))
+  );
+}
 
 /**
  * Extracts normalized YYYY-MM-DD date string from date or datetime-local values.
