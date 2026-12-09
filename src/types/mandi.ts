@@ -244,6 +244,14 @@ export interface LiftingDispatchEntry {
   delivered_date_time?: string;
   delivery_notes?: string;
 
+  // Private Sheller Direct Dispatch (without Govt Purchase Agency Boli)
+  dispatch_mode?: 'agency_boli' | 'private_direct';
+  private_rate_per_qtl?: number;
+  private_total_amount?: number;
+  private_payment_status?: 'Pending' | 'Partial' | 'Received';
+  private_amount_received?: number;
+  private_buyer_notes?: string;
+
   synced_to_sheets?: boolean;
 }
 

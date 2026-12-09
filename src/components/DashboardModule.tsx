@@ -8,6 +8,12 @@ import {
   GoogleSheetConfig,
   ARHTIA_FIRMS 
 } from '../types/mandi';
+import {
+  buildDateWiseStockReconciliation,
+  computePrivateDispatchAmount,
+  isPrivateAgencyPurchase,
+  isPrivateDirectLifting,
+} from '../lib/mandiStockReconciliation';
 import { User } from 'firebase/auth';
 import { 
   LayoutDashboard,
@@ -125,14 +131,62 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
   const totalDoublePakha = useMemo(() => filteredPurchases.reduce((sum, p) => sum + (Number(p.double_pakha_total) || 0), 0), [filteredPurchases]);
   const totalAllDeductions = totalLaborExpense + totalSukhiKiti + totalDoublePakha;
 
-  // Lifting calculations
+  // Govt Agency vs Private Sheller Lifting calculations
+  const govtPurchases = useMemo(
+    () => filteredPurchases.filter((p) => !isPrivateAgencyPurchase(p)),
+    [filteredPurchases]
+  );
+  const govtPurchasedBags = useMemo(
+    () => govtPurchases.reduce((sum, p) => sum + (Number(p.total_bags) || 0), 0),
+    [govtPurchases]
+  );
+
+  const govtLiftingList = useMemo(
+    () => filteredLifting.filter((l) => !isPrivateDirectLifting(l)),
+    [filteredLifting]
+  );
+  const privateLiftingList = useMemo(
+    () => filteredLifting.filter((l) => isPrivateDirectLifting(l)),
+    [filteredLifting]
+  );
+
   const totalLiftedBags = useMemo(() => filteredLifting.reduce((sum, l) => sum + (Number(l.bags_lifted) || 0), 0), [filteredLifting]);
   const totalLiftedQuintals = useMemo(() => filteredLifting.reduce((sum, l) => sum + (Number(l.weight_quintals) || (Number(l.bags_lifted) * 0.375) || 0), 0), [filteredLifting]);
+  const govtLiftedBags = useMemo(() => govtLiftingList.reduce((sum, l) => sum + (Number(l.bags_lifted) || 0), 0), [govtLiftingList]);
+  const privateDirectBags = useMemo(() => privateLiftingList.reduce((sum, l) => sum + (Number(l.bags_lifted) || 0), 0), [privateLiftingList]);
+  const privateDirectQtl = useMemo(() => privateLiftingList.reduce((sum, l) => sum + (Number(l.weight_quintals) || (Number(l.bags_lifted) * 0.375) || 0), 0), [privateLiftingList]);
+  const privateDirectAmount = useMemo(
+    () =>
+      privateLiftingList.reduce(
+        (sum, l) =>
+          sum +
+          (Number(l.private_total_amount) ||
+            computePrivateDispatchAmount(
+              Number(l.weight_quintals) || (Number(l.bags_lifted) * 0.375),
+              Number(l.private_rate_per_qtl) || 0
+            )),
+        0
+      ),
+    [privateLiftingList]
+  );
+
   const uniqueTrucksCount = useMemo(() => new Set(filteredLifting.map(l => l.truck_number?.trim()).filter(Boolean)).size, [filteredLifting]);
   
-  // Pending bags in yard (Purchased bags minus Lifted bags, or directly from arrival)
-  const pendingInYardBags = Math.max(0, totalPurchasedBags - totalLiftedBags);
-  const liftingProgressPercent = totalPurchasedBags > 0 ? Math.min(100, Math.round((totalLiftedBags / totalPurchasedBags) * 100)) : 0;
+  // Yard Stock: When Arrivals exist, deduct BOTH Govt Lifted & Private Sheller Direct from Arrivals.
+  // Otherwise fall back to Govt Boli pending bags.
+  const govtPendingBoliBags = Math.max(0, govtPurchasedBags - govtLiftedBags);
+  const pendingInYardBags =
+    totalArrivalBags > 0
+      ? totalArrivalBags - totalLiftedBags
+      : govtPendingBoliBags;
+  const totalExpectedStockBase = totalArrivalBags > 0 ? totalArrivalBags : totalPurchasedBags;
+  const liftingProgressPercent = totalExpectedStockBase > 0 ? Math.min(100, Math.round((totalLiftedBags / totalExpectedStockBase) * 100)) : 0;
+
+  // Date-wise full reconciliation table (Arrival vs Govt Boli vs Govt Lifting vs Private Sheller)
+  const dateWiseReconciliation = useMemo(
+    () => buildDateWiseStockReconciliation(filteredArrivals, filteredPurchases, filteredLifting),
+    [filteredArrivals, filteredPurchases, filteredLifting]
+  );
 
   // Bardana Inventory Meter
   const bardanaReceived = useMemo(() => {
@@ -188,17 +242,39 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
     };
   }, [firm2Purchases, filteredLifting]);
 
-  // Agency Procurement Breakdown
+  // Agency + Private Sheller Procurement Breakdown
   const agencyList = [
     { key: 'pungrain', name: 'Pungrain (ਪਨਗਰੇਨ)', color: 'from-blue-600 to-blue-700' },
     { key: 'markfed', name: 'Markfed (ਮਾਰਕਫੈੱਡ)', color: 'from-amber-600 to-amber-700' },
     { key: 'punsup', name: 'Punsup (ਪਨਸਪ)', color: 'from-emerald-600 to-emerald-700' },
     { key: 'pswc', name: 'PSWC / Warehouse (ਵੇਅਰਹਾਊਸ)', color: 'from-indigo-600 to-indigo-700' },
     { key: 'fci', name: 'FCI (ਐੱਫ.ਸੀ.ਆਈ.)', color: 'from-rose-600 to-rose-700' },
+    { key: 'private', name: '🏭 Private Sheller (ਬਿਨਾਂ ਬੋਲੀ / ਪ੍ਰਾਈਵੇਟ)', color: 'from-teal-600 to-emerald-700' },
   ];
 
   const agencyBreakdown = useMemo(() => {
     return agencyList.map(agency => {
+      if (agency.key === 'private') {
+        const matchPurchases = filteredPurchases.filter(p => isPrivateAgencyPurchase(p));
+        const pBags = matchPurchases.reduce((s, p) => s + (Number(p.total_bags) || 0), 0);
+        const pQtl = matchPurchases.reduce((s, p) => s + (Number(p.weight_quintals) || 0), 0);
+        const pAmt = matchPurchases.reduce((s, p) => s + (Number(p.total_amount) || 0), 0);
+
+        const totalPrivBags = privateDirectBags > 0 ? privateDirectBags : pBags;
+        const totalPrivQtl = privateDirectBags > 0 ? privateDirectQtl : pQtl;
+        const totalPrivAmt = privateDirectAmount > 0 ? privateDirectAmount : pAmt;
+
+        return {
+          ...agency,
+          bags: totalPrivBags,
+          quintals: totalPrivQtl,
+          amount: totalPrivAmt,
+          liftedBags: privateDirectBags,
+          pendingBags: Math.max(0, pBags - privateDirectBags),
+          entriesCount: privateLiftingList.length || matchPurchases.length,
+        };
+      }
+
       const matchPurchases = filteredPurchases.filter(p => 
         (p.purchasing_agency || '').toLowerCase().includes(agency.key)
       );
@@ -221,7 +297,7 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
         entriesCount: matchPurchases.length,
       };
     });
-  }, [filteredPurchases, filteredLifting]);
+  }, [filteredPurchases, filteredLifting, privateDirectBags, privateDirectQtl, privateDirectAmount, privateLiftingList.length]);
 
   // Unique villages count
   const villagesCount = useMemo(() => {
@@ -508,7 +584,13 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
             </div>
           </div>
           <div className="mt-3 pt-2.5 border-t border-gray-100 flex items-center justify-between text-[11px] text-gray-500">
-            <span>{pendingInYardBags > 0 ? 'ਲਿਫਟਿੰਗ ਬਾਕੀ' : 'ਯਾਰਡ ਸਾਫ਼'}</span>
+            <span>
+              {totalArrivalBags > 0
+                ? `ਪ੍ਰਾਈਵੇਟ: ${privateDirectBags} • ਸਰਕਾਰੀ ਬਾਕੀ: ${govtPendingBoliBags}`
+                : pendingInYardBags > 0
+                ? 'ਲਿਫਟਿੰਗ ਬਾਕੀ'
+                : 'ਯਾਰਡ ਸਾਫ਼'}
+            </span>
             <ChevronRight className="w-3.5 h-3.5 text-gray-400 group-hover:translate-x-0.5 transition" />
           </div>
         </div>
@@ -855,6 +937,93 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
 
         </div>
 
+      </div>
+
+      {/* Date-Wise Stock & Private Sheller Adjustment Table (Mandi Arrivals vs Govt Boli vs Private Sheller Direct) */}
+      <div className="bg-white rounded-3xl border border-teal-200 p-5 sm:p-6 shadow-xs space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-gray-200">
+          <div>
+            <h3 className="text-base sm:text-lg font-black text-teal-950 flex items-center gap-2">
+              <Calendar className="w-5 h-5 text-teal-700" />
+              <span>ਤਾਰੀਖ਼ ਵਾਰ ਮੰਡੀ ਸਟਾਕ ਤੇ ਪ੍ਰਾਈਵੇਟ ਸ਼ੈਲਰ ਅਡਜਸਟਮੈਂਟ (Date-Wise Stock Adjustment)</span>
+            </h3>
+            <p className="text-xs text-gray-600 mt-0.5">
+              ਬਿਨਾਂ ਸਰਕਾਰੀ ਏਜੰਸੀ ਬੋਲੀ ਤੋਂ ਸ਼ੈਲਰਾਂ ਨੂੰ ਦਿੱਤਾ ਪ੍ਰਾਈਵੇਟ ਝੋਨਾ ਅਤੇ ਹਰ ਤਾਰੀਖ਼ ਅਨੁਸਾਰ ਫੜ੍ਹ ਦਾ ਬਾਕੀ ਬੈਲੇਂਸ
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigateModule('lifting')}
+            className="px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded-xl text-xs transition cursor-pointer flex items-center gap-1.5 self-start sm:self-auto"
+          >
+            <Truck className="w-4 h-4 text-amber-300" />
+            <span>ਪ੍ਰਾਈਵੇਟ ਸ਼ੈਲਰ / ਲਿਫਟਿੰਗ ਖੋਲ੍ਹੋ</span>
+          </button>
+        </div>
+
+        {dateWiseReconciliation.length === 0 ? (
+          <div className="py-6 text-center text-xs text-gray-500">
+            ਚੁਣੇ ਗਏ ਦਿਨਾਂ ਵਿੱਚ ਕੋਈ ਆਵਕ, ਬੋਲੀ ਜਾਂ ਪ੍ਰਾਈਵੇਟ ਸ਼ੈਲਰ ਡਿਸਪੈਚ ਦਰਜ ਨਹੀਂ ਹੈ।
+          </div>
+        ) : (
+          <div className="overflow-x-auto rounded-2xl border border-teal-200">
+            <table className="w-full text-left text-xs border-collapse">
+              <thead>
+                <tr className="bg-teal-950 text-white font-bold">
+                  <th className="py-2.5 px-3">ਤਾਰੀਖ਼ (Date)</th>
+                  <th className="py-2.5 px-3 text-right">ਮੰਡੀ ਆਵਕ</th>
+                  <th className="py-2.5 px-3 text-right">ਸਰਕਾਰੀ ਬੋਲੀ</th>
+                  <th className="py-2.5 px-3 text-right">ਸਰਕਾਰੀ ਲਿਫਟਿੰਗ</th>
+                  <th className="py-2.5 px-3 text-right bg-emerald-800">ਪ੍ਰਾਈਵੇਟ ਸ਼ੈਲਰ (ਬਿਨਾਂ ਬੋਲੀ)</th>
+                  <th className="py-2.5 px-3 text-right">ਦਿਨ ਅਡਜਸਟਮੈਂਟ</th>
+                  <th className="py-2.5 px-3 text-right bg-slate-800">ਬਾਕੀ ਯਾਰਡ ਸਟਾਕ</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100 font-mono">
+                {[...dateWiseReconciliation].reverse().slice(0, 12).map((row) => (
+                  <tr key={row.date} className="hover:bg-teal-50/40">
+                    <td className="py-2.5 px-3 font-bold text-gray-900 whitespace-nowrap">
+                      {row.date}
+                    </td>
+                    <td className="py-2.5 px-3 text-right text-amber-900 font-bold">
+                      {row.arrivalBags} <span className="text-[10px] text-gray-500 font-normal">({row.arrivalQtl.toFixed(1)}Q)</span>
+                    </td>
+                    <td className="py-2.5 px-3 text-right text-blue-900 font-bold">
+                      {row.govtBoliBags} <span className="text-[10px] text-gray-500 font-normal">({row.govtBoliQtl.toFixed(1)}Q)</span>
+                    </td>
+                    <td className="py-2.5 px-3 text-right text-purple-900 font-bold">
+                      {row.govtLiftedBags} <span className="text-[10px] text-gray-500 font-normal">({row.govtLiftedQtl.toFixed(1)}Q)</span>
+                    </td>
+                    <td className="py-2.5 px-3 text-right bg-emerald-50/70 font-black text-emerald-900">
+                      {row.privateDirectBags > 0 ? (
+                        <div>
+                          <span>{row.privateDirectBags} ਬੈਗ</span>
+                          <span className="text-[10px] text-emerald-700 font-semibold ml-1">({row.privateDirectQtl.toFixed(1)}Q)</span>
+                          {row.privateDirectAmount > 0 && (
+                            <div className="text-[10px] text-emerald-800">₹{row.privateDirectAmount.toLocaleString('en-IN')}</div>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-gray-400 font-normal">0</span>
+                      )}
+                    </td>
+                    <td className={`py-2.5 px-3 text-right font-bold ${row.dayNetAdjustmentBags >= 0 ? 'text-teal-800' : 'text-rose-700'}`}>
+                      {row.dayNetAdjustmentBags > 0 ? `+${row.dayNetAdjustmentBags}` : row.dayNetAdjustmentBags}
+                    </td>
+                    <td className="py-2.5 px-3 text-right bg-slate-50 font-black">
+                      <span className={row.closingYardBags > 0 ? 'text-rose-700' : row.closingYardBags < 0 ? 'text-amber-700' : 'text-emerald-700'}>
+                        {row.closingYardBags} ਬੈਗ
+                      </span>
+                      <div className="text-[10px] text-gray-500 font-semibold">
+                        {row.closingYardQtl.toFixed(2)} Qtl
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       {/* Quick Action Launchpad */}

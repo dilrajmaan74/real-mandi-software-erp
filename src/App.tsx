@@ -1746,6 +1746,9 @@ export default function App() {
               }
             }}
             shellers={shellers}
+            onAddSheller={handleAddSheller}
+            cropArrivals={cropArrivals}
+            agencyPurchases={agencyPurchases}
             token={token}
             sheetConfig={sheetConfig}
             onOpenSheetModal={() => setIsSheetModalOpen(true)}

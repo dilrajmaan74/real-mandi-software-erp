@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { toJpeg } from 'html-to-image';
 import jsPDF from 'jspdf';
+import { computePrivateDispatchAmount, isPrivateDirectLifting } from '../lib/mandiStockReconciliation';
 
 interface SingleTruckGatePassModalProps {
   isOpen: boolean;
@@ -120,6 +121,10 @@ export const SingleTruckGatePassModal: React.FC<SingleTruckGatePassModalProps> =
   const bClassQtl = Number((bClassBags * 0.375).toFixed(2));
   const pendingYardQtl = Number(((entry.pending_yard_bags || 0) * 0.375).toFixed(2));
   const isDelivered = entry.delivery_status === 'Delivered';
+  const isPrivateDirect = isPrivateDirectLifting(entry);
+  const privateTotalAmount =
+    Number(entry.private_total_amount) ||
+    computePrivateDispatchAmount(autoWeightQtl, Number(entry.private_rate_per_qtl || 0));
 
   // Format date and time in strict Day/Month/Year (DD/MM/YYYY) format
   const formattedDateTime = entry.date_time 
@@ -385,7 +390,9 @@ export const SingleTruckGatePassModal: React.FC<SingleTruckGatePassModalProps> =
 👉 *ਕੁੱਲ ਲੱਦੇ ਗੱਟੇ:* ${totalBags} Bags
 👉 *ਕੁੱਲ ਵਜ਼ਨ:* ${autoWeightQtl} ਕੁਇੰਟਲ (${totalWeightKg.toLocaleString('en-IN')} ਕਿੱਲੋ)
 • ਫੜ੍ਹ ਵਿੱਚ ਬਾਕੀ ਸਟਾਕ: ${entry.pending_yard_bags || 0} Bags (${pendingYardQtl} Qtl)
------------------------------
+${isPrivateDirect && (entry.private_rate_per_qtl || privateTotalAmount > 0) ? `-----------------------------
+*ਪ੍ਰਾਈਵੇਟ ਸ਼ੈਲਰ ਸੌਦਾ (ਬਿਨਾਂ ਬੋਲੀ):*
+${entry.private_rate_per_qtl ? `• ਰੇਟ: ₹${entry.private_rate_per_qtl} / Qtl\n` : ''}${privateTotalAmount > 0 ? `• ਕੁੱਲ ਰਕਮ: ₹${privateTotalAmount.toLocaleString('en-IN')}\n` : ''}${entry.private_amount_received ? `• ਪ੍ਰਾਪਤ ਰਕਮ: ₹${entry.private_amount_received.toLocaleString('en-IN')}\n` : ''}` : ''}-----------------------------
 *ਸਥਿਤੀ:* ${isDelivered ? '✓ ਸ਼ੈਲਰ ਪਹੁੰਚ ਗਿਆ (Delivered)' : '⏳ ਮੰਡੀ ਤੋਂ ਰਵਾਨਾ (In Transit)'}
 ${entry.delivery_notes ? `*ਨੋਟਸ:* ${entry.delivery_notes}\n` : ''}-----------------------------
 ${firmInfo.name}
@@ -697,10 +704,18 @@ ${firmInfo.name}
               </div>
 
               <div className="p-2 bg-gray-50 border border-gray-300 rounded-xl">
-                <span className="text-[9.5px] text-gray-600 font-bold block uppercase leading-none">ਸਰਕਾਰੀ ਖਰੀਦ ਏਜੰਸੀ</span>
+                <span className="text-[9.5px] text-gray-600 font-bold block uppercase leading-none">
+                  {isPrivateDirect ? 'ਪ੍ਰਾਈਵੇਟ ਡਿਸਪੈਚ (ਬਿਨਾਂ ਬੋਲੀ)' : 'ਸਰਕਾਰੀ ਖਰੀਦ ਏਜੰਸੀ'}
+                </span>
                 <span className="font-bold text-black text-[11px] block mt-1 truncate">
                   {entry.purchasing_agency}
                 </span>
+                {isPrivateDirect && (entry.private_rate_per_qtl || privateTotalAmount > 0) && (
+                  <span className="font-mono font-bold text-emerald-800 text-[10px] block">
+                    {entry.private_rate_per_qtl ? `@₹${entry.private_rate_per_qtl}/Q ` : ''}
+                    {privateTotalAmount > 0 ? `• ₹${privateTotalAmount.toLocaleString('en-IN')}` : ''}
+                  </span>
+                )}
               </div>
             </div>
 

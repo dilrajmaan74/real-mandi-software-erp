@@ -1053,14 +1053,14 @@ export const LetterPadModule: React.FC<LetterPadModuleProps> = ({
                       placeholder="ਸੇਵਾ ਵਿਖੇ / To"
                       value={recipientTitle}
                       onChange={(e) => setRecipientTitle(e.target.value)}
-                      className="rounded-xl border border-gray-300 px-2.5 py-1.5 text-xs focus:ring-2 focus:ring-emerald-500"
+                      className="rounded-xl border border-gray-300 px-2.5 py-1.5 text-xs font-[Arial,'Noto_Sans_Gurmukhi','Noto_Sans_Devanagari',sans-serif] font-normal focus:ring-2 focus:ring-emerald-500"
                     />
                     <input
                       type="text"
                       placeholder="ਅਹੁਦਾ / ਸ਼ਾਖਾ ਪ੍ਰਬੰਧਕ ਸਾਹਿਬ"
                       value={recipientName}
                       onChange={(e) => setRecipientName(e.target.value)}
-                      className="rounded-xl border border-gray-300 px-2.5 py-1.5 text-xs focus:ring-2 focus:ring-emerald-500"
+                      className="rounded-xl border border-gray-300 px-2.5 py-1.5 text-xs font-[Arial,'Noto_Sans_Gurmukhi','Noto_Sans_Devanagari',sans-serif] font-normal focus:ring-2 focus:ring-emerald-500"
                     />
                   </div>
                   <input
@@ -1068,7 +1068,7 @@ export const LetterPadModule: React.FC<LetterPadModuleProps> = ({
                     placeholder="ਸੰਸਥਾ / ਬੈਂਕ ਦਾ ਨਾਮ ਤੇ ਪਤਾ"
                     value={recipientAddress}
                     onChange={(e) => setRecipientAddress(e.target.value)}
-                    className="w-full rounded-xl border border-gray-300 px-2.5 py-1.5 text-xs focus:ring-2 focus:ring-emerald-500"
+                    className="w-full rounded-xl border border-gray-300 px-2.5 py-1.5 text-xs font-[Arial,'Noto_Sans_Gurmukhi','Noto_Sans_Devanagari',sans-serif] font-normal focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
 
@@ -1079,7 +1079,7 @@ export const LetterPadModule: React.FC<LetterPadModuleProps> = ({
                     type="text"
                     value={subject}
                     onChange={(e) => setSubject(e.target.value)}
-                    className="w-full rounded-xl border border-gray-300 px-2.5 py-1.5 text-xs font-bold focus:ring-2 focus:ring-emerald-500"
+                    className="w-full rounded-xl border border-gray-300 px-2.5 py-1.5 text-xs font-[Arial,'Noto_Sans_Gurmukhi','Noto_Sans_Devanagari',sans-serif] font-normal focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
 
@@ -1090,7 +1090,7 @@ export const LetterPadModule: React.FC<LetterPadModuleProps> = ({
                     type="text"
                     value={salutation}
                     onChange={(e) => setSalutation(e.target.value)}
-                    className="w-full rounded-xl border border-gray-300 px-2.5 py-1.5 text-xs focus:ring-2 focus:ring-emerald-500"
+                    className="w-full rounded-xl border border-gray-300 px-2.5 py-1.5 text-xs font-[Arial,'Noto_Sans_Gurmukhi','Noto_Sans_Devanagari',sans-serif] font-normal focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
 
@@ -1104,7 +1104,7 @@ export const LetterPadModule: React.FC<LetterPadModuleProps> = ({
                     value={bodyText}
                     onChange={(e) => setBodyText(e.target.value)}
                     placeholder="ਲੈਟਰ ਵਿੱਚ ਜੋ ਲਿਖਣਾ ਚਾਹੁੰਦੇ ਹੋ ਇੱਥੇ ਲਿਖੋ..."
-                    className="w-full rounded-xl border border-gray-300 p-2.5 text-xs font-serif leading-relaxed focus:ring-2 focus:ring-emerald-500"
+                    className="w-full rounded-xl border border-gray-300 p-2.5 text-xs font-[Arial,'Noto_Sans_Gurmukhi','Noto_Sans_Devanagari',sans-serif] font-normal leading-relaxed focus:ring-2 focus:ring-emerald-500"
                   />
                   <p className="text-[10px] text-gray-500 mt-1">
                     * ਪੈਰਾ ਬਦਲਣ ਲਈ ਦੋ ਵਾਰ Enter ਦਬਾਓ।
@@ -1119,7 +1119,7 @@ export const LetterPadModule: React.FC<LetterPadModuleProps> = ({
                     value={notesFooter}
                     onChange={(e) => setNotesFooter(e.target.value)}
                     placeholder="ਕੋਈ ਵਾਧੂ ਨੋਟ ਜਾਂ ਹਦਾਇਤ (ਮਰਜ਼ੀ ਮੁਤਾਬਕ, ਖਾਲੀ ਰੱਖ ਸਕਦੇ ਹੋ)..."
-                    className="w-full rounded-xl border border-gray-300 px-2.5 py-1.5 text-xs focus:ring-2 focus:ring-emerald-500"
+                    className="w-full rounded-xl border border-gray-300 px-2.5 py-1.5 text-xs font-[Arial,'Noto_Sans_Gurmukhi','Noto_Sans_Devanagari',sans-serif] font-normal focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
               </div>
@@ -1138,10 +1138,7 @@ export const LetterPadModule: React.FC<LetterPadModuleProps> = ({
             <div
               id="letterhead-printable"
               ref={printRef}
-              className="bg-white text-gray-900 w-full max-w-[210mm] min-h-[297mm] shadow-2xl print:shadow-none p-6 sm:p-10 md:p-12 relative flex flex-col justify-between border border-gray-300 print:border-none print:w-full print:max-w-none print:min-h-0 print:p-8"
-              style={{
-                fontFamily: "'Noto Sans Gurmukhi', 'Gurmukhi MN', Georgia, serif",
-              }}
+              className="bg-white text-gray-900 w-full max-w-[210mm] min-h-[297mm] shadow-2xl print:shadow-none p-6 sm:p-10 md:p-12 relative flex flex-col justify-between border border-gray-300 print:border-none print:w-full print:max-w-none print:min-h-0 print:p-8 font-[Arial,'Noto_Sans_Gurmukhi','Noto_Sans_Devanagari',sans-serif]"
             >
               {/* Optional Subtle Background Watermark */}
               {showWatermark && (
@@ -1311,36 +1308,36 @@ export const LetterPadModule: React.FC<LetterPadModuleProps> = ({
 
               {/* ===================== LETTER CENTER BODY SECTION ===================== */}
               {letterMode === 'typed' ? (
-                /* TYPED LETTER MODE */
-                <div className="relative z-10 pt-4 space-y-4 flex-1">
+                /* TYPED LETTER MODE - Clean normal Arial-style text in any language */
+                <div className="relative z-10 pt-4 space-y-4 flex-1 font-[Arial,'Noto_Sans_Gurmukhi','Noto_Sans_Devanagari',sans-serif] font-normal text-gray-900">
                   {/* Recipient Details */}
-                  <div className="text-xs sm:text-sm leading-relaxed space-y-0.5">
-                    <div className="font-bold text-gray-900">{recipientTitle}</div>
-                    <div className="font-bold text-gray-950 pl-3">{recipientName}</div>
-                    <div className="text-gray-800 pl-3">{recipientAddress}</div>
+                  <div className="text-xs sm:text-sm leading-relaxed space-y-0.5 font-normal">
+                    <div>{recipientTitle}</div>
+                    <div>{recipientName}</div>
+                    <div>{recipientAddress}</div>
                   </div>
 
                   {/* Subject Line */}
                   {subject && (
-                    <div className="text-xs sm:text-sm font-bold text-gray-950 py-1.5 px-3 bg-gray-50 border-l-4 border-emerald-800 rounded-r-md">
+                    <div className="text-xs sm:text-sm leading-relaxed font-normal text-gray-900">
                       {subject}
                     </div>
                   )}
 
                   {/* Salutation */}
                   {salutation && (
-                    <div className="text-xs sm:text-sm font-semibold text-gray-900">
+                    <div className="text-xs sm:text-sm leading-relaxed font-normal text-gray-900">
                       {salutation}
                     </div>
                   )}
 
                   {/* Main Paragraphs */}
-                  <div className="text-xs sm:text-sm leading-relaxed text-gray-900 space-y-3 whitespace-pre-line text-justify font-serif">
+                  <div className="text-xs sm:text-sm leading-relaxed font-normal text-gray-900 whitespace-pre-line">
                     {bodyText}
                   </div>
 
                   {/* Closing */}
-                  <div className="pt-3 text-xs sm:text-sm font-semibold text-gray-800">
+                  <div className="pt-3 text-xs sm:text-sm leading-relaxed font-normal text-gray-900">
                     {closing}
                   </div>
                 </div>
@@ -1433,7 +1430,7 @@ export const LetterPadModule: React.FC<LetterPadModuleProps> = ({
                 {/* Optional Custom Footer Note (Only if specifically entered by user) */}
                 {notesFooter.trim().length > 0 && (
                   <div className="pt-2 text-center">
-                    <div className="text-[10px] text-gray-500 font-medium italic">
+                    <div className="text-[11px] text-gray-800 font-[Arial,'Noto_Sans_Gurmukhi','Noto_Sans_Devanagari',sans-serif] font-normal">
                       {notesFooter}
                     </div>
                   </div>

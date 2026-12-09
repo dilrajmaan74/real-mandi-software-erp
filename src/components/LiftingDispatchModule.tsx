@@ -3,6 +3,8 @@ import {
   LiftingDispatchEntry, 
   GoogleSheetConfig, 
   ShellerMaster, 
+  CropArrivalEntry,
+  AgencyPurchaseEntry,
   ARHTIA_FIRMS, 
   MANDI_LOCATIONS,
   TruckMaster,
@@ -35,7 +37,9 @@ import {
   Filter,
   RotateCcw,
   Wheat,
-  Download
+  Download,
+  IndianRupee,
+  Calendar
 } from 'lucide-react';
 import { appendLiftingDispatchToSheets } from '../lib/sheets';
 import { 
@@ -44,6 +48,15 @@ import {
   findTruckBy4DigitsOrNumber,
   searchTrucks
 } from '../lib/trucks';
+import {
+  PRIVATE_DIRECT_AGENCY_LABEL,
+  buildDateWiseStockReconciliation,
+  buildShellerWisePrivateSummary,
+  computeAvailableYardStockUpToDate,
+  computePrivateDispatchAmount,
+  extractEntryDate,
+  isPrivateDirectLifting,
+} from '../lib/mandiStockReconciliation';
 import { SingleTruckGatePassModal } from './SingleTruckGatePassModal';
 
 // Format date in Day/Month/Year (DD/MM/YYYY) format
@@ -74,6 +87,9 @@ interface LiftingDispatchModuleProps {
   onUpdateEntry: (entry: LiftingDispatchEntry) => void;
   onDeleteEntry: (id: string) => void;
   shellers: ShellerMaster[];
+  onAddSheller?: (sheller: ShellerMaster) => void;
+  cropArrivals?: CropArrivalEntry[];
+  agencyPurchases?: AgencyPurchaseEntry[];
   token: string | null;
   sheetConfig: GoogleSheetConfig | null;
   onOpenSheetModal: () => void;
@@ -85,6 +101,9 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
   onUpdateEntry,
   onDeleteEntry,
   shellers,
+  onAddSheller,
+  cropArrivals = [],
+  agencyPurchases = [],
   token,
   sheetConfig,
   onOpenSheetModal,
@@ -95,10 +114,13 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
   const [reconcilingEntry, setReconcilingEntry] = useState<LiftingDispatchEntry | null>(null);
   const [viewPhotoUrl, setViewPhotoUrl] = useState<string | null>(null);
   const [gatePassModalEntry, setGatePassModalEntry] = useState<LiftingDispatchEntry | null>(null);
+  const [showStockAdjustmentPanel, setShowStockAdjustmentPanel] = useState(true);
 
   // Filters & Tabs
   const [search, setSearch] = useState('');
   const [firmTab, setFirmTab] = useState<'All' | 'JAMMU TRADING CO.' | 'NEW JAMMU TRADING CO.'>('All');
+  const [dispatchModeFilter, setDispatchModeFilter] = useState<'All' | 'agency_boli' | 'private_direct'>('All');
+  const [dateFilter, setDateFilter] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<'All' | 'Dispatched' | 'Delivered'>('All');
   const [shellerFilter, setShellerFilter] = useState<string>('All');
   const [agencyFilter, setAgencyFilter] = useState<string>('All');
@@ -108,6 +130,7 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
   const [isSyncing, setIsSyncing] = useState<string | null>(null);
 
   // New Lifting Form states
+  const [dispatchMode, setDispatchMode] = useState<'agency_boli' | 'private_direct'>('agency_boli');
   const [dateTime, setDateTime] = useState(new Date().toISOString().slice(0, 16));
   const [selectedFirmId, setSelectedFirmId] = useState(ARHTIA_FIRMS[0].id);
   const [mandiName, setMandiName] = useState(MANDI_LOCATIONS[0]);
@@ -120,6 +143,17 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
   const [driverMobile, setDriverMobile] = useState('');
   const [truckPhoto, setTruckPhoto] = useState<string | undefined>(undefined);
   const [godown, setGodown] = useState('Miller Sheller Plant');
+  const [customWeightQtl, setCustomWeightQtl] = useState<number | ''>('');
+  const [privateRatePerQtl, setPrivateRatePerQtl] = useState<number | ''>('');
+  const [privateAmountReceived, setPrivateAmountReceived] = useState<number | ''>('');
+  const [privateBuyerNotes, setPrivateBuyerNotes] = useState('');
+  const [modalError, setModalError] = useState<string | null>(null);
+
+  // Quick add new sheller inside modal
+  const [showQuickShellerForm, setShowQuickShellerForm] = useState(false);
+  const [newShellerName, setNewShellerName] = useState('');
+  const [newShellerLocation, setNewShellerLocation] = useState('');
+  const [newShellerMobile, setNewShellerMobile] = useState('');
 
   // Saved Trucks Master & Auto-match State
   const [savedTrucks, setSavedTrucks] = useState<TruckMaster[]>(() => getSavedTrucks());
@@ -190,6 +224,29 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
     : Number(newBags || 0) + Number(oldBags || 0);
 
   const autoWeightQuintals = Number((totalBagsLifted * 0.375).toFixed(2));
+  const effectiveWeightQtl =
+    customWeightQtl !== '' && Number(customWeightQtl) > 0
+      ? Number(customWeightQtl)
+      : autoWeightQuintals;
+  const computedPrivateTotalAmount = computePrivateDispatchAmount(
+    effectiveWeightQtl,
+    Number(privateRatePerQtl || 0)
+  );
+
+  // Live Yard Stock calculation up to selected dispatch dateTime
+  const upToDateStockPreview = useMemo(
+    () =>
+      computeAvailableYardStockUpToDate(
+        cropArrivals,
+        agencyPurchases,
+        entries,
+        dateTime
+      ),
+    [cropArrivals, agencyPurchases, entries, dateTime]
+  );
+
+  const projectedAfterDispatchYardBags =
+    upToDateStockPreview.yardStockBagsByArrival - totalBagsLifted;
 
   // Reconciliation form states (Stage 2: At Sheller)
   const [shortageBags, setShortageBags] = useState<number>(0);
@@ -199,12 +256,30 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
 
   const activeFirm = ARHTIA_FIRMS.find((f) => f.id === selectedFirmId) || ARHTIA_FIRMS[0];
 
+  const handleQuickAddSheller = () => {
+    const trimmedName = newShellerName.trim();
+    if (!trimmedName || !onAddSheller) return;
+    const created: ShellerMaster = {
+      id: `SH-${Date.now().toString().slice(-4)}`,
+      name: trimmedName,
+      location: newShellerLocation.trim() || 'Punjab Mandi Area',
+      mobile: newShellerMobile.trim() || 'N/A',
+    };
+    onAddSheller(created);
+    setSelectedSheller(created.name);
+    setGodown(created.name);
+    setNewShellerName('');
+    setNewShellerLocation('');
+    setNewShellerMobile('');
+    setShowQuickShellerForm(false);
+  };
+
   // Photo Upload Handler (Camera or file picker)
   const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
       if (file.size > 5 * 1024 * 1024) {
-        alert('ਫੋਟੋ ਦਾ ਸਾਈਜ਼ 5MB ਤੋਂ ਘੱਟ ਹੋਣਾ ਚਾਹੀਦਾ ਹੈ।');
+        setModalError('ਫੋਟੋ ਦਾ ਸਾਈਜ਼ 5MB ਤੋਂ ਘੱਟ ਹੋਣਾ ਚਾਹੀਦਾ ਹੈ।');
         return;
       }
       const reader = new FileReader();
@@ -228,14 +303,33 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    setModalError(null);
     if (!truckNo.trim()) {
-      alert('ਟਰੱਕ ਨੰਬਰ ਦਰਜ ਕਰੋ');
+      setModalError('ਕਿਰਪਾ ਕਰਕੇ ਟਰੱਕ ਨੰਬਰ ਦਰਜ ਕਰੋ।');
       return;
     }
 
     if (totalBagsLifted <= 0) {
-      alert('ਕਿਰਪਾ ਕਰਕੇ ਲੱਦੇ ਗਏ ਗੱਟਿਆਂ ਦੀ ਗਿਣਤੀ ਭਰੋ');
+      setModalError('ਕਿਰਪਾ ਕਰਕੇ ਲੱਦੇ ਗਏ ਗੱਟਿਆਂ ਦੀ ਗਿਣਤੀ ਭਰੋ।');
       return;
+    }
+
+    const isPrivate = dispatchMode === 'private_direct';
+    const computedPendingYard =
+      pendingYardBags !== ''
+        ? Number(pendingYardBags)
+        : Math.max(0, projectedAfterDispatchYardBags);
+
+    const receivedAmt = isPrivate ? Number(privateAmountReceived || 0) : undefined;
+    let paymentStatus: 'Pending' | 'Partial' | 'Received' | undefined = undefined;
+    if (isPrivate && computedPrivateTotalAmount > 0) {
+      if ((receivedAmt || 0) >= computedPrivateTotalAmount) {
+        paymentStatus = 'Received';
+      } else if ((receivedAmt || 0) > 0) {
+        paymentStatus = 'Partial';
+      } else {
+        paymentStatus = 'Pending';
+      }
     }
 
     const newEntry: LiftingDispatchEntry = {
@@ -243,7 +337,8 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
       date_time: dateTime,
       firm_name: activeFirm.name,
       mandi_name: mandiName,
-      purchasing_agency: agency,
+      purchasing_agency: isPrivate ? PRIVATE_DIRECT_AGENCY_LABEL : agency,
+      dispatch_mode: dispatchMode,
       seller_sheller_name: selectedSheller,
       crop_type: cropType,
       crop_variety: cropVariety,
@@ -256,11 +351,20 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
       new_bags: bagCategory === 'old' ? 0 : Number(newBags || 0),
       old_bags: bagCategory === 'new' ? 0 : Number(oldBags || 0),
       bags_lifted: totalBagsLifted,
-      weight_quintals: autoWeightQuintals,
-      pending_yard_bags: Number(pendingYardBags) || 0,
+      weight_quintals: effectiveWeightQtl,
+      pending_yard_bags: computedPendingYard,
       challan_no: challanNo,
-      lifting_status: Number(pendingYardBags) === 0 ? 'Fully Lifted' : 'Partially Lifted',
+      lifting_status: computedPendingYard === 0 ? 'Fully Lifted' : 'Partially Lifted',
       delivery_status: 'Dispatched', // Stage 1: Mandi Gate Pass Cut / Dispatched (ਅਣ-ਤਸਦੀਕ)
+      ...(isPrivate
+        ? {
+            private_rate_per_qtl: Number(privateRatePerQtl || 0) || undefined,
+            private_total_amount: computedPrivateTotalAmount || undefined,
+            private_amount_received: receivedAmt || 0,
+            private_payment_status: paymentStatus || 'Pending',
+            private_buyer_notes: privateBuyerNotes.trim() || undefined,
+          }
+        : {}),
       synced_to_sheets: false,
     };
 
@@ -287,11 +391,20 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
     setNewBags('');
     setOldBags('');
     setPendingYardBags('');
+    setCustomWeightQtl('');
+    setPrivateRatePerQtl('');
+    setPrivateAmountReceived('');
+    setPrivateBuyerNotes('');
+    setModalError(null);
     setChallanNo(`CH-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`);
   };
 
   // Open New Dispatch Modal with clean, empty input fields
-  const handleOpenNewDispatchModal = () => {
+  const handleOpenNewDispatchModal = (mode: 'agency_boli' | 'private_direct' = 'agency_boli') => {
+    setDispatchMode(mode);
+    setAgency(mode === 'private_direct' ? PRIVATE_DIRECT_AGENCY_LABEL : 'Pungrain (ਪਨਗਰੇਨ)');
+    setModalError(null);
+    setShowQuickShellerForm(false);
     setTruckNo('');
     setDriverName('');
     setDriverMobile('');
@@ -300,7 +413,15 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
     setNewBags('');
     setOldBags('');
     setPendingYardBags('');
-    setChallanNo(`CH-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`);
+    setCustomWeightQtl('');
+    setPrivateRatePerQtl('');
+    setPrivateAmountReceived('');
+    setPrivateBuyerNotes('');
+    setChallanNo(
+      mode === 'private_direct'
+        ? `PVT-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`
+        : `CH-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`
+    );
     setDateTime(new Date().toISOString().slice(0, 16));
     setIsModalOpen(true);
   };
@@ -378,7 +499,7 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
     }
   };
 
-  // Filtered entries by Search, Firm Tabs, Sheller, Agency, Variety, Bag Type, and Delivery Status
+  // Filtered entries by Search, Firm Tabs, Dispatch Mode, Date, Sheller, Agency, Variety, Bag Type, and Delivery Status
   const filteredEntries = useMemo(() => {
     const list = entries.filter((e) => {
       const q = search.toLowerCase();
@@ -395,6 +516,17 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
         (e.mandi_name && e.mandi_name.toLowerCase().includes(q));
 
       const matchFirm = firmTab === 'All' || e.firm_name === firmTab;
+
+      const isPrivate = isPrivateDirectLifting(e);
+      const matchDispatchMode =
+        dispatchModeFilter === 'All'
+          ? true
+          : dispatchModeFilter === 'private_direct'
+          ? isPrivate
+          : !isPrivate;
+
+      const entryDate = extractEntryDate(e.date_time);
+      const matchDate = !dateFilter || entryDate === dateFilter;
       
       const isDelivered = e.delivery_status === 'Delivered';
       const matchStatus = 
@@ -406,8 +538,11 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
         e.seller_sheller_name === shellerFilter || e.destination_godown === shellerFilter;
 
       const matchAgency = 
-        agencyFilter === 'All' ? true :
-        e.purchasing_agency.toLowerCase().includes(agencyFilter.toLowerCase());
+        agencyFilter === 'All'
+          ? true
+          : agencyFilter === 'Private'
+          ? isPrivate
+          : e.purchasing_agency.toLowerCase().includes(agencyFilter.toLowerCase());
 
       const matchVariety = 
         varietyFilter === 'All' ? true :
@@ -419,7 +554,17 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
         bagTypeFilter === 'B-Class' ? ((e.old_bags || 0) > 0 && (!e.new_bags || e.new_bags === 0)) :
         bagTypeFilter === 'both' ? ((e.new_bags || 0) > 0 && (e.old_bags || 0) > 0) : true;
 
-      return matchSearch && matchFirm && matchStatus && matchSheller && matchAgency && matchVariety && matchBagType;
+      return (
+        matchSearch &&
+        matchFirm &&
+        matchDispatchMode &&
+        matchDate &&
+        matchStatus &&
+        matchSheller &&
+        matchAgency &&
+        matchVariety &&
+        matchBagType
+      );
     });
 
     // Date-wise sort: Newest date & time at the top
@@ -428,12 +573,36 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
       const timeB = new Date(b.date_time || 0).getTime();
       return timeB - timeA;
     });
-  }, [entries, search, firmTab, statusFilter, shellerFilter, agencyFilter, varietyFilter, bagTypeFilter]);
+  }, [
+    entries,
+    search,
+    firmTab,
+    dispatchModeFilter,
+    dateFilter,
+    statusFilter,
+    shellerFilter,
+    agencyFilter,
+    varietyFilter,
+    bagTypeFilter,
+  ]);
+
+  // Date-wise Reconciliation & Private Sheller Totals
+  const dateWiseReconciliation = useMemo(
+    () => buildDateWiseStockReconciliation(cropArrivals, agencyPurchases, entries),
+    [cropArrivals, agencyPurchases, entries]
+  );
+
+  const shellerPrivateSummary = useMemo(
+    () => buildShellerWisePrivateSummary(entries),
+    [entries]
+  );
 
   // KPI Calculations
   const allTrucksCount = entries.length;
   const jammuTradingCount = entries.filter((e) => e.firm_name === 'JAMMU TRADING CO.').length;
   const newJammuTradingCount = entries.filter((e) => e.firm_name === 'NEW JAMMU TRADING CO.').length;
+  const privateDirectCount = entries.filter((e) => isPrivateDirectLifting(e)).length;
+  const govtAgencyCount = allTrucksCount - privateDirectCount;
 
   const totalBagsAll = filteredEntries.reduce((acc, curr) => acc + (curr.bags_lifted || 0), 0);
   const totalAClassBagsAll = filteredEntries.reduce((acc, curr) => acc + (curr.new_bags || 0), 0);
@@ -444,8 +613,36 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
   const verifiedDeliveredCount = filteredEntries.filter((e) => e.delivery_status === 'Delivered').length;
   const unverifiedPendingCount = filteredEntries.filter((e) => (e.delivery_status || 'Dispatched') !== 'Delivered').length;
 
+  const privateFilteredEntries = filteredEntries.filter((e) => isPrivateDirectLifting(e));
+  const privateFilteredBags = privateFilteredEntries.reduce((acc, curr) => acc + (curr.bags_lifted || 0), 0);
+  const privateFilteredQtl = privateFilteredEntries.reduce((acc, curr) => acc + (curr.weight_quintals || (curr.bags_lifted * 0.375)), 0);
+  const privateFilteredAmount = privateFilteredEntries.reduce(
+    (acc, curr) =>
+      acc +
+      (Number(curr.private_total_amount) ||
+        computePrivateDispatchAmount(
+          Number(curr.weight_quintals) || (curr.bags_lifted * 0.375),
+          Number(curr.private_rate_per_qtl) || 0
+        )),
+    0
+  );
+  const privateFilteredReceived = privateFilteredEntries.reduce((acc, curr) => acc + (Number(curr.private_amount_received) || 0), 0);
+
+  const overallStockSnapshot = useMemo(
+    () =>
+      computeAvailableYardStockUpToDate(
+        cropArrivals,
+        agencyPurchases,
+        entries,
+        dateFilter || '9999-12-31'
+      ),
+    [cropArrivals, agencyPurchases, entries, dateFilter]
+  );
+
   const handleResetFilters = () => {
     setSearch('');
+    setDispatchModeFilter('All');
+    setDateFilter('');
     setShellerFilter('All');
     setAgencyFilter('All');
     setVarietyFilter('All');
@@ -457,7 +654,7 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
     <div className="bg-white rounded-2xl shadow-sm border border-emerald-900/10 overflow-hidden space-y-4">
       
       {/* Top Banner */}
-      <div className="p-5 bg-gradient-to-r from-purple-900 via-indigo-950 to-purple-950 text-white flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+      <div className="p-5 bg-gradient-to-r from-purple-900 via-indigo-950 to-purple-950 text-white flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div>
           <div className="flex items-center gap-2.5">
             <div className="p-2 bg-purple-800 rounded-xl text-amber-300">
@@ -465,16 +662,29 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
             </div>
             <div>
               <h2 className="text-lg font-bold">
-                ਮੰਡੀ ਲਿਫਟਿੰਗ, ਟਰੱਕ ਗੇਟ ਪਾਸ ਤੇ ਸ਼ੈਲਰ ਡਿਸਪੈਚ (Lifting & Dispatches)
+                ਮੰਡੀ ਲਿਫਟਿੰਗ, ਟਰੱਕ ਗੇਟ ਪਾਸ ਤੇ ਪ੍ਰਾਈਵੇਟ ਸ਼ੈਲਰ ਡਿਸਪੈਚ (Lifting & Private Sheller)
               </h2>
               <p className="text-xs text-purple-200">
-                ਡਰਾਈਵਰ ਨਾਮ • ਟਰੱਕ ਫੋਟੋ ਕੈਮਰਾ • 2-ਸਟੇਜ (ਰਵਾਨਾ ਤੇ ਸ਼ੈਲਰ ਪਹੁੰਚ) • ਸ਼ਾਰਟੇਜ/ਰੱਦ ਹਿਸਾਬ • 400 ਬੈਗ = 150 ਕੁਇੰਟਲ ਆਟੋ
+                ਸਰਕਾਰੀ ਏਜੰਸੀ ਬੋਲੀ + ਬਿਨਾਂ ਬੋਲੀ ਪ੍ਰਾਈਵੇਟ ਸ਼ੈਲਰ ਡਿਸਪੈਚ • ਤਾਰੀਖ਼ ਵਾਰ ਮੰਡੀ ਸਟਾਕ ਅਡਜਸਟਮੈਂਟ • 400 ਬੈਗ = 150 ਕੁਇੰਟਲ
               </p>
             </div>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 self-start md:self-auto flex-wrap">
+        <div className="flex items-center gap-2 self-start lg:self-auto flex-wrap">
+          <button
+            type="button"
+            onClick={() => setShowStockAdjustmentPanel((prev) => !prev)}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all border cursor-pointer ${
+              showStockAdjustmentPanel
+                ? 'bg-teal-600 hover:bg-teal-500 text-white border-teal-400'
+                : 'bg-purple-800/80 hover:bg-purple-700 text-purple-100 border-purple-500'
+            }`}
+          >
+            <Calendar className="w-4 h-4 text-amber-300" />
+            <span>ਤਾਰੀਖ਼-ਵਾਰ ਸਟਾਕ ਹਿਸਾਬ</span>
+          </button>
+
           <button
             type="button"
             onClick={() => setIsPrintModalOpen(true)}
@@ -482,22 +692,31 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
             title="ਪੂਰੇ ਲਿਫਟਿੰਗ ਚਾਰਟ ਨੂੰ PDF ਜਾਂ ਪ੍ਰਿੰਟ ਕਰੋ"
           >
             <Printer className="w-4 h-4 text-amber-300" />
-            <span>🖨️ PDF / ਪ੍ਰਿੰਟ ਪੂਰਾ ਚਾਰਟ (Export Chart)</span>
+            <span>🖨️ PDF / ਪ੍ਰਿੰਟ ਚਾਰਟ</span>
           </button>
 
           <button
             type="button"
-            onClick={handleOpenNewDispatchModal}
+            onClick={() => handleOpenNewDispatchModal('private_direct')}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-500 hover:bg-emerald-400 text-emerald-950 rounded-xl text-xs font-black transition-all shadow-md cursor-pointer"
+          >
+            <Factory className="w-4 h-4" />
+            <span>+ ਪ੍ਰਾਈਵੇਟ ਸ਼ੈਲਰ (ਬਿਨਾਂ ਬੋਲੀ)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleOpenNewDispatchModal('agency_boli')}
             className="inline-flex items-center gap-2 px-4 py-2 bg-amber-400 hover:bg-amber-300 text-purple-950 rounded-xl text-xs font-bold transition-all shadow-md cursor-pointer"
           >
             <Plus className="w-4 h-4" />
-            <span>+ ਨਵਾਂ ਟਰੱਕ ਗੇਟ ਪਾਸ ਕੱਟੋ (New Dispatch)</span>
+            <span>+ ਨਵਾਂ ਟਰੱਕ ਗੇਟ ਪਾਸ ਕੱਟੋ</span>
           </button>
         </div>
       </div>
 
-      {/* DEDICATED FIRM FILTER TABS */}
-      <div className="px-5 border-b border-gray-200">
+      {/* DEDICATED FIRM + DISPATCH MODE FILTER TABS */}
+      <div className="px-5 border-b border-gray-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
         <div className="flex items-center gap-2 overflow-x-auto pb-1">
           <button
             type="button"
@@ -509,10 +728,7 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
             }`}
           >
             <Truck className="w-4 h-4" />
-            <span>ਸਾਰੇ ਟਰੱਕ ਲਿਸਟ (All Trucks)</span>
-            <span className="bg-purple-200 text-purple-950 px-2 py-0.5 rounded-full font-mono text-[11px]">
-              {allTrucksCount}
-            </span>
+            <span>ਸਾਰੇ ਟਰੱਕ ({allTrucksCount})</span>
           </button>
 
           <button
@@ -525,10 +741,7 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
             }`}
           >
             <Building className="w-4 h-4 text-emerald-700" />
-            <span>JAMMU TRADING CO.</span>
-            <span className="bg-emerald-100 text-emerald-900 px-2 py-0.5 rounded-full font-mono text-[11px]">
-              {jammuTradingCount}
-            </span>
+            <span>JAMMU TRADING CO. ({jammuTradingCount})</span>
           </button>
 
           <button
@@ -541,16 +754,43 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
             }`}
           >
             <Building className="w-4 h-4 text-blue-700" />
-            <span>NEW JAMMU TRADING CO.</span>
-            <span className="bg-blue-100 text-blue-900 px-2 py-0.5 rounded-full font-mono text-[11px]">
-              {newJammuTradingCount}
-            </span>
+            <span>NEW JAMMU TRADING CO. ({newJammuTradingCount})</span>
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1.5 bg-gray-100 p-1 rounded-xl self-start sm:self-center mb-1.5 sm:mb-0 text-[11px] font-bold">
+          <button
+            type="button"
+            onClick={() => setDispatchModeFilter('All')}
+            className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+              dispatchModeFilter === 'All' ? 'bg-white text-gray-900 shadow-xs' : 'text-gray-600 hover:text-gray-900'
+            }`}
+          >
+            ਸਾਰੇ ({allTrucksCount})
+          </button>
+          <button
+            type="button"
+            onClick={() => setDispatchModeFilter('agency_boli')}
+            className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+              dispatchModeFilter === 'agency_boli' ? 'bg-indigo-700 text-white shadow-xs' : 'text-gray-600 hover:text-gray-900'
+            }`}
+          >
+            ਸਰਕਾਰੀ ਬੋਲੀ ({govtAgencyCount})
+          </button>
+          <button
+            type="button"
+            onClick={() => setDispatchModeFilter('private_direct')}
+            className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+              dispatchModeFilter === 'private_direct' ? 'bg-emerald-700 text-white shadow-xs' : 'text-emerald-800 hover:bg-emerald-50'
+            }`}
+          >
+            🏭 ਪ੍ਰਾਈਵੇਟ ਸ਼ੈਲਰ — ਬਿਨਾਂ ਬੋਲੀ ({privateDirectCount})
           </button>
         </div>
       </div>
 
       {/* KPI Stats */}
-      <div className="px-5 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+      <div className="px-5 grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
         <div className="bg-purple-50 border border-purple-200 rounded-xl p-3">
           <span className="text-gray-500 block text-[11px]">ਕੁੱਲ ਚੁੱਕੇ ਗੱਟੇ (Lifted Bags)</span>
           <div className="text-lg font-bold font-mono text-purple-950">{totalBagsAll} Bags</div>
@@ -565,15 +805,33 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
           <div className="text-[10px] text-purple-800 font-mono font-bold mt-1">{totalWeightAll.toFixed(2)} Qtl</div>
         </div>
 
-        <div className="bg-blue-50 border border-blue-200 rounded-xl p-3">
-          <span className="text-gray-500 block text-[11px]">ਕੁੱਲ ਟਰੱਕ (Selected Trucks)</span>
-          <div className="text-lg font-bold font-mono text-blue-950">{filteredEntries.length} Trucks</div>
-          <div className="text-[10px] text-blue-700 mt-1">
-            {firmTab === 'All' ? 'ਦੋਵੇਂ ਫਰਮਾਂ (Combined)' : firmTab}
+        <div className="bg-emerald-50 border border-emerald-300 rounded-xl p-3">
+          <span className="text-emerald-800 font-bold block text-[11px]">🏭 ਪ੍ਰਾਈਵੇਟ ਸ਼ੈਲਰ (ਬਿਨਾਂ ਬੋਲੀ)</span>
+          <div className="text-lg font-black font-mono text-emerald-950">{privateFilteredBags} Bags</div>
+          <div className="text-[10px] text-emerald-800 font-mono font-bold mt-0.5">
+            {privateFilteredQtl.toFixed(2)} Qtl • {privateFilteredEntries.length} ਟਰੱਕ
+          </div>
+          {privateFilteredAmount > 0 && (
+            <div className="text-[10px] text-emerald-900 font-mono font-black mt-0.5">
+              ₹{privateFilteredAmount.toLocaleString('en-IN')} {privateFilteredReceived > 0 ? `(ਮਿਲੇ: ₹${privateFilteredReceived.toLocaleString('en-IN')})` : ''}
+            </div>
+          )}
+        </div>
+
+        <div className="bg-teal-50 border border-teal-200 rounded-xl p-3">
+          <span className="text-teal-900 font-bold block text-[11px]">ਫੜ੍ਹ ਵਿੱਚ ਬਕਾਇਆ ਸਟਾਕ (Yard Balance)</span>
+          <div className={`text-lg font-black font-mono ${overallStockSnapshot.yardStockBagsByArrival > 0 ? 'text-rose-700' : 'text-teal-950'}`}>
+            {overallStockSnapshot.yardStockBagsByArrival} Bags
+          </div>
+          <div className="text-[10px] text-teal-800 font-mono font-semibold mt-0.5">
+            ਆਵਕ {overallStockSnapshot.arrivalBagsUpToDate} - (ਸਰਕਾਰੀ {overallStockSnapshot.govtLiftedBagsUpToDate} + ਪ੍ਰਾਈਵੇਟ {overallStockSnapshot.privateDirectBagsUpToDate})
+          </div>
+          <div className="text-[10px] text-teal-900 font-mono font-bold mt-0.5">
+            {overallStockSnapshot.yardStockQtlByArrival.toFixed(2)} Qtl ਬਾਕੀ
           </div>
         </div>
 
-        <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3">
+        <div className="bg-blue-50 border border-blue-200 rounded-xl p-3">
           <span className="text-gray-500 block text-[11px]">ਵੈਰੀਫਿਕੇਸ਼ਨ ਸਥਿਤੀ (Verification)</span>
           <div className="text-sm font-bold font-mono mt-1 space-y-0.5">
             <div className="text-emerald-800 flex items-center gap-1">
@@ -585,7 +843,7 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
               <span>ਅਣ-ਤਸਦੀਕ: {unverifiedPendingCount} ਟਰੱਕ</span>
             </div>
           </div>
-          <div className="text-[10px] text-gray-500 mt-0.5">ਸ਼ੈਲਰ ਪਹੁੰਚੇ ਬਨਾਮ ਰਾਹ ਵਿੱਚ</div>
+          <div className="text-[10px] text-gray-500 mt-0.5">{filteredEntries.length} ਕੁੱਲ ਟਰੱਕ</div>
         </div>
 
         <div className="bg-amber-50 border border-amber-200 rounded-xl p-3">
@@ -597,14 +855,156 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
         </div>
       </div>
 
+      {/* DATE-WISE YARD STOCK & PRIVATE SHELLER ADJUSTMENT PANEL */}
+      {showStockAdjustmentPanel && (
+        <div className="mx-5 bg-gradient-to-br from-teal-50/80 via-white to-emerald-50/50 border border-teal-200 rounded-2xl p-4 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-black text-teal-950 flex items-center gap-2">
+                <Calendar className="w-4 h-4 text-teal-700" />
+                <span>ਤਾਰੀਖ਼ ਵਾਰ ਮੰਡੀ ਸਟਾਕ ਤੇ ਪ੍ਰਾਈਵੇਟ ਸ਼ੈਲਰ ਅਡਜਸਟਮੈਂਟ (Date-Wise Stock Adjustment)</span>
+              </h3>
+              <p className="text-[11px] text-teal-800 mt-0.5">
+                ਹਰ ਤਾਰੀਖ਼ ਦੀ ਆਵਕ ਵਿੱਚੋਂ ਸਰਕਾਰੀ ਏਜੰਸੀ ਲਿਫਟਿੰਗ ਅਤੇ <b>ਬਿਨਾਂ ਬੋਲੀ ਪ੍ਰਾਈਵੇਟ ਸ਼ੈਲਰ ਡਿਸਪੈਚ</b> ਘਟਾ ਕੇ ਆਪਣੇ-ਆਪ ਬਾਕੀ ਸਟਾਕ (Closing Yard Stock) ਕੱਢਿਆ ਗਿਆ ਹੈ।
+              </p>
+            </div>
+            {dateFilter && (
+              <button
+                type="button"
+                onClick={() => setDateFilter('')}
+                className="px-2.5 py-1 bg-white border border-teal-300 text-teal-900 rounded-lg text-[11px] font-bold hover:bg-teal-50 cursor-pointer self-start"
+              >
+                ਤਾਰੀਖ਼ ਫਿਲਟਰ ਹਟਾਓ ({dateFilter})
+              </button>
+            )}
+          </div>
+
+          {dateWiseReconciliation.length === 0 ? (
+            <div className="text-xs text-gray-500 py-4 text-center bg-white rounded-xl border border-teal-100">
+              ਅਜੇ ਤੱਕ ਕੋਈ ਤਾਰੀਖ਼-ਵਾਰ ਆਵਕ ਜਾਂ ਡਿਸਪੈਚ ਡਾਟਾ ਦਰਜ ਨਹੀਂ ਹੋਇਆ।
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-xl border border-teal-200 bg-white">
+              <table className="w-full text-left text-[11px] border-collapse">
+                <thead>
+                  <tr className="bg-teal-900 text-white font-bold">
+                    <th className="py-2 px-3">ਤਾਰੀਖ਼ (Date)</th>
+                    <th className="py-2 px-3 text-right">ਮੰਡੀ ਆਵਕ (Arrival)</th>
+                    <th className="py-2 px-3 text-right">ਸਰਕਾਰੀ ਬੋਲੀ (Govt Boli)</th>
+                    <th className="py-2 px-3 text-right">ਸਰਕਾਰੀ ਲਿਫਟਿੰਗ</th>
+                    <th className="py-2 px-3 text-right bg-emerald-800">ਪ੍ਰਾਈਵੇਟ ਸ਼ੈਲਰ (ਬਿਨਾਂ ਬੋਲੀ)</th>
+                    <th className="py-2 px-3 text-right">ਦਿਨ ਦਾ ਫ਼ਰਕ (Adj.)</th>
+                    <th className="py-2 px-3 text-right bg-slate-800">ਬਾਕੀ ਯਾਰਡ ਸਟਾਕ (Closing)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-teal-100 font-mono">
+                  {[...dateWiseReconciliation].reverse().map((row) => {
+                    const isSelectedDate = dateFilter === row.date;
+                    return (
+                      <tr
+                        key={row.date}
+                        onClick={() => setDateFilter(isSelectedDate ? '' : row.date)}
+                        className={`cursor-pointer transition-colors ${
+                          isSelectedDate ? 'bg-amber-50' : 'hover:bg-teal-50/50'
+                        }`}
+                        title="ਇਸ ਤਾਰੀਖ਼ ਦੇ ਟਰੱਕ ਫਿਲਟਰ ਕਰਨ ਲਈ ਕਲਿੱਕ ਕਰੋ"
+                      >
+                        <td className="py-2 px-3 font-bold text-gray-900 whitespace-nowrap">
+                          {formatDayMonthYear(row.date, false)}
+                          {isSelectedDate && (
+                            <span className="ml-1.5 text-[9px] bg-amber-400 text-amber-950 px-1.5 py-0.5 rounded font-sans font-black">
+                              ਫਿਲਟਰਡ
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-2 px-3 text-right text-amber-900 font-bold">
+                          {row.arrivalBags} <span className="text-[9.5px] text-gray-500 font-normal">({row.arrivalQtl.toFixed(1)}Q)</span>
+                        </td>
+                        <td className="py-2 px-3 text-right text-blue-900 font-bold">
+                          {row.govtBoliBags} <span className="text-[9.5px] text-gray-500 font-normal">({row.govtBoliQtl.toFixed(1)}Q)</span>
+                        </td>
+                        <td className="py-2 px-3 text-right text-purple-900 font-bold">
+                          {row.govtLiftedBags} <span className="text-[9.5px] text-gray-500 font-normal">({row.govtLiftedQtl.toFixed(1)}Q)</span>
+                        </td>
+                        <td className="py-2 px-3 text-right bg-emerald-50/70 text-emerald-900 font-black">
+                          {row.privateDirectBags > 0 ? (
+                            <div>
+                              <span>{row.privateDirectBags} ਬੈਗ</span>
+                              <span className="text-[9.5px] text-emerald-700 font-semibold ml-1">({row.privateDirectQtl.toFixed(1)}Q)</span>
+                              {row.privateDirectAmount > 0 && (
+                                <div className="text-[9.5px] text-emerald-800">₹{row.privateDirectAmount.toLocaleString('en-IN')}</div>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-gray-400 font-normal">0</span>
+                          )}
+                        </td>
+                        <td className={`py-2 px-3 text-right font-bold ${row.dayNetAdjustmentBags >= 0 ? 'text-teal-800' : 'text-rose-700'}`}>
+                          {row.dayNetAdjustmentBags > 0 ? `+${row.dayNetAdjustmentBags}` : row.dayNetAdjustmentBags}
+                        </td>
+                        <td className="py-2 px-3 text-right bg-slate-50 font-black">
+                          <span className={row.closingYardBags > 0 ? 'text-rose-700' : row.closingYardBags < 0 ? 'text-amber-700' : 'text-emerald-700'}>
+                            {row.closingYardBags} ਬੈਗ
+                          </span>
+                          <div className="text-[9.5px] text-gray-500 font-semibold">
+                            {row.closingYardQtl.toFixed(2)} Qtl
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {/* Sheller-wise Private Direct Summary Chips */}
+          {shellerPrivateSummary.length > 0 && (
+            <div className="pt-1">
+              <div className="text-[11px] font-bold text-emerald-950 mb-1.5 flex items-center gap-1.5">
+                <Factory className="w-3.5 h-3.5 text-emerald-700" />
+                <span>ਸ਼ੈਲਰ ਵਾਰ ਪ੍ਰਾਈਵੇਟ ਡਿਸਪੈਚ ਹਿਸਾਬ (Sheller-wise Private Paddy Summary):</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                {shellerPrivateSummary.map((sh) => (
+                  <div
+                    key={sh.shellerName}
+                    onClick={() => {
+                      setShellerFilter(sh.shellerName);
+                      setDispatchModeFilter('private_direct');
+                    }}
+                    className="p-2.5 bg-white border border-emerald-200 hover:border-emerald-400 rounded-xl flex items-center justify-between gap-2 cursor-pointer transition shadow-2xs"
+                  >
+                    <div>
+                      <div className="font-bold text-xs text-gray-900">{sh.shellerName}</div>
+                      <div className="text-[10px] text-gray-500 font-mono">
+                        {sh.trucksCount} ਟਰੱਕ • ਆਖ਼ਰੀ: {sh.lastDispatchDate ? formatDayMonthYear(sh.lastDispatchDate, false) : '—'}
+                      </div>
+                    </div>
+                    <div className="text-right font-mono">
+                      <div className="font-black text-xs text-emerald-900">{sh.totalBags} Bags ({sh.totalQtl.toFixed(1)}Q)</div>
+                      {sh.totalAmount > 0 && (
+                        <div className="text-[10px] font-bold text-amber-900">
+                          ₹{sh.totalAmount.toLocaleString('en-IN')} {sh.pendingAmount > 0 ? `• ਬਕਾਇਆ ₹${sh.pendingAmount.toLocaleString('en-IN')}` : '• ਪੂਰਾ ਪ੍ਰਾਪਤ'}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* ADVANCED MULTI-FILTER BAR */}
       <div className="mx-5 p-3.5 bg-slate-50 border border-slate-200 rounded-2xl space-y-2.5">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 text-xs font-bold text-slate-800">
             <Filter className="w-4 h-4 text-purple-700" />
-            <span>ਚਾਰਟ ਫਿਲਟਰ (Chart Filters - ਸ਼ੈਲਰ, ਏਜੰਸੀ, ਕਿਸਮ, A/B ਕਲਾਸ ਤੇ ਸਟੇਟਸ):</span>
+            <span>ਚਾਰਟ ਫਿਲਟਰ (ਮਿਤੀ, ਸ਼ੈਲਰ, ਏਜੰਸੀ / ਪ੍ਰਾਈਵੇਟ, ਕਿਸਮ, ਗੱਟੇ ਕਲਾਸ ਤੇ ਸਟੇਟਸ):</span>
           </div>
-          {(shellerFilter !== 'All' || agencyFilter !== 'All' || varietyFilter !== 'All' || bagTypeFilter !== 'All' || statusFilter !== 'All' || search) && (
+          {(dispatchModeFilter !== 'All' || dateFilter !== '' || shellerFilter !== 'All' || agencyFilter !== 'All' || varietyFilter !== 'All' || bagTypeFilter !== 'All' || statusFilter !== 'All' || search) && (
             <button
               type="button"
               onClick={handleResetFilters}
@@ -616,7 +1016,18 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
           )}
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-2.5 text-xs">
+          {/* 0. Exact Date Filter */}
+          <div>
+            <label className="block text-[10px] font-bold text-gray-600 mb-0.5">ਮਿਤੀ (Date):</label>
+            <input
+              type="date"
+              value={dateFilter}
+              onChange={(e) => setDateFilter(e.target.value)}
+              className="w-full p-1.5 bg-white border border-gray-300 rounded-lg text-gray-900 font-mono font-semibold focus:ring-1 focus:ring-purple-500"
+            />
+          </div>
+
           {/* 1. Sheller Filter */}
           <div>
             <label className="block text-[10px] font-bold text-gray-600 mb-0.5">ਸ਼ੈਲਰ (Sheller):</label>
@@ -634,13 +1045,14 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
 
           {/* 2. Agency Filter */}
           <div>
-            <label className="block text-[10px] font-bold text-gray-600 mb-0.5">ਏਜੰਸੀ (Agency):</label>
+            <label className="block text-[10px] font-bold text-gray-600 mb-0.5">ਏਜੰਸੀ / ਪ੍ਰਾਈਵੇਟ:</label>
             <select
               value={agencyFilter}
               onChange={(e) => setAgencyFilter(e.target.value)}
               className="w-full p-1.5 bg-white border border-gray-300 rounded-lg text-gray-900 font-semibold focus:ring-1 focus:ring-purple-500"
             >
               <option value="All">ਸਾਰੀਆਂ ਏਜੰਸੀਆਂ (All)</option>
+              <option value="Private">🏭 Private Sheller (ਬਿਨਾਂ ਬੋਲੀ)</option>
               <option value="Pungrain">Pungrain (ਪਨਗਰੇਨ)</option>
               <option value="Markfed">Markfed (ਮਾਰਕਫੈੱਡ)</option>
               <option value="Punsup">Punsup (ਪਨਸਪ)</option>
@@ -817,9 +1229,24 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
                         <Factory className="w-3.5 h-3.5 text-orange-600" />
                         <span>{item.seller_sheller_name || item.destination_godown}</span>
                       </div>
-                      <div className="text-[11px] text-gray-700 font-medium">
-                        {item.purchasing_agency}
-                      </div>
+                      {isPrivateDirectLifting(item) ? (
+                        <div className="mt-0.5 space-y-0.5">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-900 border border-emerald-300">
+                            🏭 ਪ੍ਰਾਈਵੇਟ ਸ਼ੈਲਰ (ਬਿਨਾਂ ਬੋਲੀ)
+                          </span>
+                          {(item.private_total_amount || item.private_rate_per_qtl) && (
+                            <div className="text-[10.5px] font-mono font-bold text-emerald-800">
+                              {item.private_rate_per_qtl ? `@ ₹${item.private_rate_per_qtl}/Q • ` : ''}
+                              ₹{(item.private_total_amount || computePrivateDispatchAmount(calcQtl, Number(item.private_rate_per_qtl || 0))).toLocaleString('en-IN')}
+                              {item.private_payment_status ? ` (${item.private_payment_status})` : ''}
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="text-[11px] text-gray-700 font-medium">
+                          {item.purchasing_agency}
+                        </div>
+                      )}
                       <div className="mt-0.5">
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-bold text-[10px] bg-amber-50 text-amber-900 border border-amber-200">
                           <Wheat className="w-3 h-3 text-amber-600" />
@@ -976,8 +1403,49 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
               </button>
             </div>
 
-            <form onSubmit={handleSubmit} className="p-5 space-y-4 text-xs">
+            <form onSubmit={handleSubmit} className="p-5 space-y-4 text-xs max-h-[84vh] overflow-y-auto">
               
+              {/* Dispatch Mode Switcher: Govt Agency Boli vs Private Sheller (No Agency Boli) */}
+              <div className="grid grid-cols-2 gap-2 p-1.5 bg-gray-100 rounded-2xl border border-gray-200">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDispatchMode('agency_boli');
+                    if (agency === PRIVATE_DIRECT_AGENCY_LABEL) {
+                      setAgency('Pungrain (ਪਨਗਰੇਨ)');
+                    }
+                  }}
+                  className={`py-2 px-3 rounded-xl font-bold text-xs transition cursor-pointer ${
+                    dispatchMode === 'agency_boli'
+                      ? 'bg-purple-900 text-white shadow-sm'
+                      : 'text-gray-700 hover:bg-white'
+                  }`}
+                >
+                  🏛️ ਸਰਕਾਰੀ ਏਜੰਸੀ ਬੋਲੀ (Agency Boli)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDispatchMode('private_direct');
+                    setAgency(PRIVATE_DIRECT_AGENCY_LABEL);
+                  }}
+                  className={`py-2 px-3 rounded-xl font-black text-xs transition cursor-pointer ${
+                    dispatchMode === 'private_direct'
+                      ? 'bg-emerald-700 text-white shadow-sm'
+                      : 'text-emerald-900 hover:bg-emerald-50'
+                  }`}
+                >
+                  🏭 ਪ੍ਰਾਈਵੇਟ ਸ਼ੈਲਰ — ਬਿਨਾਂ ਬੋਲੀ (Private)
+                </button>
+              </div>
+
+              {modalError && (
+                <div className="p-2.5 bg-rose-50 border border-rose-300 text-rose-900 rounded-xl text-xs font-bold flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                  <span>{modalError}</span>
+                </div>
+              )}
+
               {/* Firm and Mandi Select */}
               <div className="grid grid-cols-2 gap-3 p-3 bg-purple-50/70 border border-purple-200 rounded-xl">
                 <div>
@@ -1007,7 +1475,7 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
                 </div>
               </div>
 
-              {/* Date & Agency */}
+              {/* Date & Agency (or Private No-Boli Banner) */}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-gray-600 font-semibold mb-1">ਮਿਤੀ ਤੇ ਸਮਾਂ (Date & Time):</label>
@@ -1022,16 +1490,56 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
                 <div>
                   <label className="block text-gray-600 font-semibold mb-1">ਖਰੀਦ ਏਜੰਸੀ (Agency):</label>
                   <select
-                    value={agency}
-                    onChange={(e) => setAgency(e.target.value)}
-                    className="w-full p-2.5 bg-gray-50 border border-gray-300 rounded-xl font-bold text-gray-900"
+                    value={dispatchMode === 'private_direct' ? PRIVATE_DIRECT_AGENCY_LABEL : agency}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setAgency(val);
+                      if (val === PRIVATE_DIRECT_AGENCY_LABEL) {
+                        setDispatchMode('private_direct');
+                      } else {
+                        setDispatchMode('agency_boli');
+                      }
+                    }}
+                    className={`w-full p-2.5 border rounded-xl font-bold ${
+                      dispatchMode === 'private_direct'
+                        ? 'bg-emerald-50 border-emerald-400 text-emerald-950'
+                        : 'bg-gray-50 border-gray-300 text-gray-900'
+                    }`}
                   >
                     <option value="Pungrain (ਪਨਗਰੇਨ)">Pungrain (ਪਨਗਰੇਨ)</option>
                     <option value="Markfed (ਮਾਰਕਫੈੱਡ)">Markfed (ਮਾਰਕਫੈੱਡ)</option>
                     <option value="Punsup (ਪਨਸਪ)">Punsup (ਪਨਸਪ)</option>
                     <option value="Punjab State Warehousing (PSWC)">PSWC (ਵੇਅਰਹਾਊਸ)</option>
                     <option value="FCI (ਭਾਰਤੀ ਖੁਰਾਕ ਨਿਗਮ)">FCI (ਕੇਂਦਰੀ ਖੁਰਾਕ ਨਿਗਮ)</option>
+                    <option value={PRIVATE_DIRECT_AGENCY_LABEL}>
+                      🏭 Private Agency / ਪ੍ਰਾਈਵੇਟ ਏਜੰਸੀ (ਬਿਨਾਂ ਬੋਲੀ)
+                    </option>
                   </select>
+                  {dispatchMode === 'private_direct' && (
+                    <p className="mt-1 text-[10px] font-bold text-emerald-800">
+                      ਬਿਨਾਂ ਸਰਕਾਰੀ ਬੋਲੀ — ਤਾਰੀਖ਼ ਅਨੁਸਾਰ ਮੰਡੀ ਸਟਾਕ ਵਿੱਚੋਂ ਆਪਣੇ-ਆਪ ਘਟੇਗਾ
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {/* Live Date-Wise Stock Adjustment Indicator */}
+              <div className="p-3 bg-teal-50 border border-teal-200 rounded-xl space-y-1">
+                <div className="flex items-center justify-between text-[11px] font-bold text-teal-950">
+                  <span>📊 {formatDayMonthYear(dateTime, false)} ਤੱਕ ਮੰਡੀ ਸਟਾਕ ਹਿਸਾਬ (Yard Stock Check):</span>
+                  <span className="font-mono text-teal-800">
+                    ਆਵਕ: {upToDateStockPreview.arrivalBagsUpToDate} • ਲਿਫਟ: {upToDateStockPreview.totalOutwardBagsUpToDate}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-xs font-mono">
+                  <span className="text-teal-900">
+                    ਹੁਣ ਫੜ੍ਹ ਵਿੱਚ ਮੌਜੂਦ: <b>{upToDateStockPreview.yardStockBagsByArrival} ਬੈਗ</b> ({upToDateStockPreview.yardStockQtlByArrival.toFixed(1)} Qtl)
+                  </span>
+                  {totalBagsLifted > 0 && (
+                    <span className={`font-black ${projectedAfterDispatchYardBags < 0 ? 'text-rose-700' : 'text-emerald-800'}`}>
+                      ਇਸ ਟਰੱਕ ਤੋਂ ਬਾਅਦ: {projectedAfterDispatchYardBags} ਬੈਗ ਬਾਕੀ
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -1057,11 +1565,22 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
                 </p>
               </div>
 
-              {/* Destination Sheller */}
-              <div>
-                <label className="block text-gray-600 font-semibold mb-1">
-                  ਮੰਜ਼ਿਲ ਸ਼ੈਲਰ / ਮਿੱਲ ਚੁਣੋ (Destination Rice Sheller / Mill):
-                </label>
+              {/* Destination Sheller + Quick Add New Sheller */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="block text-gray-600 font-semibold">
+                    ਮੰਜ਼ਿਲ ਸ਼ੈਲਰ / ਮਿੱਲ ਚੁਣੋ (Destination Rice Sheller / Mill):
+                  </label>
+                  {onAddSheller && (
+                    <button
+                      type="button"
+                      onClick={() => setShowQuickShellerForm((prev) => !prev)}
+                      className="text-[11px] font-bold text-emerald-700 hover:text-emerald-900 underline cursor-pointer"
+                    >
+                      {showQuickShellerForm ? 'ਬੰਦ ਕਰੋ' : '+ ਨਵਾਂ ਸ਼ੈਲਰ ਜੋੜੋ'}
+                    </button>
+                  )}
+                </div>
                 <select
                   value={selectedSheller}
                   onChange={(e) => setSelectedSheller(e.target.value)}
@@ -1073,6 +1592,41 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
                     </option>
                   ))}
                 </select>
+
+                {showQuickShellerForm && onAddSheller && (
+                  <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <input
+                      type="text"
+                      value={newShellerName}
+                      onChange={(e) => setNewShellerName(e.target.value)}
+                      placeholder="ਨਵੇਂ ਸ਼ੈਲਰ ਦਾ ਨਾਮ *"
+                      className="p-2 bg-white border border-emerald-300 rounded-lg text-xs font-semibold"
+                    />
+                    <input
+                      type="text"
+                      value={newShellerLocation}
+                      onChange={(e) => setNewShellerLocation(e.target.value)}
+                      placeholder="ਪਿੰਡ / ਸ਼ਹਿਰ (Location)"
+                      className="p-2 bg-white border border-emerald-300 rounded-lg text-xs"
+                    />
+                    <div className="flex gap-1.5">
+                      <input
+                        type="tel"
+                        value={newShellerMobile}
+                        onChange={(e) => setNewShellerMobile(e.target.value)}
+                        placeholder="ਮੋਬਾਈਲ"
+                        className="w-full p-2 bg-white border border-emerald-300 rounded-lg text-xs font-mono"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleQuickAddSheller}
+                        className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded-lg text-xs shrink-0 cursor-pointer"
+                      >
+                        ਸੇਵ
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Truck Details, Driver Name & Driver Mobile with 4-Digit Auto-Match */}
@@ -1293,14 +1847,83 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
                   )}
                 </div>
 
-                {/* Auto Qtl Banner */}
-                <div className="p-2 bg-white rounded-lg border border-purple-200 flex items-center justify-between text-xs">
-                  <span className="font-semibold text-gray-700">ਕੁੱਲ ਲੱਦੇ ਗੱਟੇ: {totalBagsLifted} Bags</span>
-                  <span className="font-mono font-black text-emerald-900 text-sm">
-                    {autoWeightQuintals} Qtl (400 ਬੈਗ = 150Qtl)
-                  </span>
+                {/* Auto Qtl Banner + Custom Dharam Kanda Weight Override */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 p-2.5 bg-white rounded-lg border border-purple-200 text-xs items-center">
+                  <div>
+                    <span className="font-semibold text-gray-700 block">ਕੁੱਲ ਲੱਦੇ ਗੱਟੇ: <b>{totalBagsLifted} Bags</b></span>
+                    <span className="font-mono font-bold text-emerald-900">
+                      ਸਟੈਂਡਰਡ: {autoWeightQuintals} Qtl (400 = 150Qtl)
+                    </span>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-gray-600 mb-0.5">
+                      ਕੰਡਾ ਵਜ਼ਨ / ਕੁਇੰਟਲ (Weight Qtl - Optional Edit):
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={customWeightQtl}
+                      onChange={(e) => setCustomWeightQtl(e.target.value === '' ? '' : Math.max(0, Number(e.target.value)))}
+                      placeholder={`ਆਟੋ ${autoWeightQuintals} Qtl`}
+                      className="w-full p-1.5 bg-purple-50/50 border border-purple-300 rounded-lg font-mono font-bold text-emerald-950"
+                    />
+                  </div>
                 </div>
               </div>
+
+              {/* Private Sheller Rate & Amount Section (Shown in private_direct mode) */}
+              {dispatchMode === 'private_direct' && (
+                <div className="p-3.5 bg-emerald-50/80 border border-emerald-300 rounded-xl space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-black text-emerald-950 flex items-center gap-1.5">
+                      <IndianRupee className="w-4 h-4 text-emerald-700" />
+                      <span>ਪ੍ਰਾਈਵੇਟ ਸ਼ੈਲਰ ਰੇਟ ਤੇ ਰਕਮ (Optional Private Rate & Payment):</span>
+                    </span>
+                    {computedPrivateTotalAmount > 0 && (
+                      <span className="font-mono font-black text-sm text-emerald-900 bg-white px-2.5 py-0.5 rounded-lg border border-emerald-300">
+                        ਕੁੱਲ: ₹{computedPrivateTotalAmount.toLocaleString('en-IN')}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div>
+                      <label className="block text-[10px] font-bold text-gray-700 mb-0.5">ਪ੍ਰਾਈਵੇਟ ਰੇਟ (₹/Qtl):</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={privateRatePerQtl}
+                        onChange={(e) => setPrivateRatePerQtl(e.target.value === '' ? '' : Math.max(0, Number(e.target.value)))}
+                        placeholder="e.g. 2350"
+                        className="w-full p-2 bg-white border border-emerald-300 rounded-lg font-mono font-bold text-gray-900"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-gray-700 mb-0.5">ਰਕਮ ਪ੍ਰਾਪਤ (Received ₹):</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={privateAmountReceived}
+                        onChange={(e) => setPrivateAmountReceived(e.target.value === '' ? '' : Math.max(0, Number(e.target.value)))}
+                        placeholder="0"
+                        className="w-full p-2 bg-white border border-emerald-300 rounded-lg font-mono font-bold text-emerald-900"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-gray-700 mb-0.5">ਨੋਟ / ਸੌਦਾ ਵੇਰਵਾ (Notes):</label>
+                      <input
+                        type="text"
+                        value={privateBuyerNotes}
+                        onChange={(e) => setPrivateBuyerNotes(e.target.value)}
+                        placeholder="e.g. Direct sheller deal"
+                        className="w-full p-2 bg-white border border-emerald-300 rounded-lg text-gray-900"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {/* Challan No & Pending Yard */}
               <div className="grid grid-cols-2 gap-3">
@@ -1314,13 +1937,22 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-gray-600 font-semibold mb-1">ਫੜ੍ਹ ਵਿੱਚ ਬਾਕੀ (Yard Stock):</label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-gray-600 font-semibold">ਫੜ੍ਹ ਵਿੱਚ ਬਾਕੀ (Yard Stock):</label>
+                    <button
+                      type="button"
+                      onClick={() => setPendingYardBags(Math.max(0, projectedAfterDispatchYardBags))}
+                      className="text-[10px] font-bold text-teal-700 hover:text-teal-950 underline cursor-pointer"
+                    >
+                      ਆਟੋ ਸੈੱਟ ({Math.max(0, projectedAfterDispatchYardBags)})
+                    </button>
+                  </div>
                   <input
                     type="number"
                     min="0"
                     value={pendingYardBags}
                     onChange={(e) => setPendingYardBags(e.target.value === '' ? '' : Math.max(0, Number(e.target.value)))}
-                    placeholder="ਫੜ੍ਹ ਵਿੱਚ ਬਾਕੀ ਗੱਟੇ..."
+                    placeholder={`ਆਟੋ: ${Math.max(0, projectedAfterDispatchYardBags)}`}
                     className="w-full p-2.5 bg-gray-50 border border-gray-300 rounded-xl font-mono font-bold text-amber-950 placeholder:font-normal placeholder:text-gray-400"
                   />
                 </div>
@@ -1555,37 +2187,160 @@ export const LiftingDispatchModule: React.FC<LiftingDispatchModuleProps> = ({
                 </div>
               </div>
 
-              {/* Agency and Paddy Variety */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-gray-600 font-semibold mb-1">ਖਰੀਦ ਏਜੰਸੀ (Purchasing Agency):</label>
-                  <select
-                    value={editingEntry.purchasing_agency}
-                    onChange={(e) => setEditingEntry({ ...editingEntry, purchasing_agency: e.target.value })}
-                    className="w-full p-2 bg-gray-50 border border-gray-300 rounded-xl font-bold text-gray-900"
+              {/* Dispatch Mode & Agency / Paddy Variety */}
+              <div className="p-3 bg-gray-50 border border-gray-200 rounded-xl space-y-2.5">
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditingEntry({
+                        ...editingEntry,
+                        dispatch_mode: 'agency_boli',
+                        purchasing_agency: isPrivateDirectLifting(editingEntry)
+                          ? 'Pungrain (ਪਨਗਰੇਨ)'
+                          : editingEntry.purchasing_agency,
+                      })
+                    }
+                    className={`py-1.5 px-2 rounded-lg font-bold text-xs cursor-pointer ${
+                      !isPrivateDirectLifting(editingEntry)
+                        ? 'bg-purple-900 text-white'
+                        : 'bg-white border border-gray-300 text-gray-700'
+                    }`}
                   >
-                    <option value="Pungrain (ਪਨਗਰੇਨ)">Pungrain (ਪਨਗਰੇਨ)</option>
-                    <option value="Markfed (ਮਾਰਕਫੈੱਡ)">Markfed (ਮਾਰਕਫੈੱਡ)</option>
-                    <option value="Punsup (ਪਨਸਪ)">Punsup (ਪਨਸਪ)</option>
-                    <option value="Punjab State Warehousing (PSWC)">PSWC (ਵੇਅਰਹਾਊਸ)</option>
-                    <option value="FCI (ਭਾਰਤੀ ਖੁਰਾਕ ਨਿਗਮ)">FCI (ਕੇਂਦਰੀ ਖੁਰਾਕ ਨਿਗਮ)</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-amber-950 font-bold mb-1 flex items-center gap-1">
-                    <Wheat className="w-3.5 h-3.5 text-amber-600" />
-                    <span>ਝੋਨੇ ਦੀ ਕਿਸਮ / ਵਰਾਇਟੀ (Paddy Variety):</span>
-                  </label>
-                  <select
-                    value={editingEntry.crop_variety || editingEntry.crop_type || PADDY_VARIETIES[0]}
-                    onChange={(e) => setEditingEntry({ ...editingEntry, crop_variety: e.target.value })}
-                    className="w-full p-2 bg-amber-50 border border-amber-300 rounded-xl font-bold text-amber-950"
+                    🏛️ ਸਰਕਾਰੀ ਏਜੰਸੀ ਬੋਲੀ
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditingEntry({
+                        ...editingEntry,
+                        dispatch_mode: 'private_direct',
+                        purchasing_agency: PRIVATE_DIRECT_AGENCY_LABEL,
+                      })
+                    }
+                    className={`py-1.5 px-2 rounded-lg font-bold text-xs cursor-pointer ${
+                      isPrivateDirectLifting(editingEntry)
+                        ? 'bg-emerald-700 text-white'
+                        : 'bg-white border border-emerald-300 text-emerald-900'
+                    }`}
                   >
-                    {PADDY_VARIETIES.map((v) => (
-                      <option key={v} value={v}>{v}</option>
-                    ))}
-                  </select>
+                    🏭 ਪ੍ਰਾਈਵੇਟ ਸ਼ੈਲਰ (ਬਿਨਾਂ ਬੋਲੀ)
+                  </button>
                 </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-gray-600 font-semibold mb-1">ਖਰੀਦ ਏਜੰਸੀ (Agency):</label>
+                    <select
+                      value={
+                        isPrivateDirectLifting(editingEntry)
+                          ? PRIVATE_DIRECT_AGENCY_LABEL
+                          : editingEntry.purchasing_agency
+                      }
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val === PRIVATE_DIRECT_AGENCY_LABEL) {
+                          setEditingEntry({
+                            ...editingEntry,
+                            dispatch_mode: 'private_direct',
+                            purchasing_agency: PRIVATE_DIRECT_AGENCY_LABEL,
+                          });
+                        } else {
+                          setEditingEntry({
+                            ...editingEntry,
+                            dispatch_mode: 'agency_boli',
+                            purchasing_agency: val,
+                          });
+                        }
+                      }}
+                      className={`w-full p-2 border rounded-xl font-bold ${
+                        isPrivateDirectLifting(editingEntry)
+                          ? 'bg-emerald-50 border-emerald-400 text-emerald-950'
+                          : 'bg-white border-gray-300 text-gray-900'
+                      }`}
+                    >
+                      <option value="Pungrain (ਪਨਗਰੇਨ)">Pungrain (ਪਨਗਰੇਨ)</option>
+                      <option value="Markfed (ਮਾਰਕਫੈੱਡ)">Markfed (ਮਾਰਕਫੈੱਡ)</option>
+                      <option value="Punsup (ਪਨਸਪ)">Punsup (ਪਨਸਪ)</option>
+                      <option value="Punjab State Warehousing (PSWC)">PSWC (ਵੇਅਰਹਾਊਸ)</option>
+                      <option value="FCI (ਭਾਰਤੀ ਖੁਰਾਕ ਨਿਗਮ)">FCI (ਕੇਂਦਰੀ ਖੁਰਾਕ ਨਿਗਮ)</option>
+                      <option value={PRIVATE_DIRECT_AGENCY_LABEL}>
+                        🏭 Private Agency / ਪ੍ਰਾਈਵੇਟ ਏਜੰਸੀ (ਬਿਨਾਂ ਬੋਲੀ)
+                      </option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-amber-950 font-bold mb-1 flex items-center gap-1">
+                      <Wheat className="w-3.5 h-3.5 text-amber-600" />
+                      <span>ਝੋਨੇ ਦੀ ਕਿਸਮ / ਵਰਾਇਟੀ (Paddy Variety):</span>
+                    </label>
+                    <select
+                      value={editingEntry.crop_variety || editingEntry.crop_type || PADDY_VARIETIES[0]}
+                      onChange={(e) => setEditingEntry({ ...editingEntry, crop_variety: e.target.value })}
+                      className="w-full p-2 bg-amber-50 border border-amber-300 rounded-xl font-bold text-amber-950"
+                    >
+                      {PADDY_VARIETIES.map((v) => (
+                        <option key={v} value={v}>{v}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {isPrivateDirectLifting(editingEntry) && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+                    <div>
+                      <label className="block text-emerald-900 font-bold mb-0.5">ਪ੍ਰਾਈਵੇਟ ਰੇਟ (₹/Qtl):</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={editingEntry.private_rate_per_qtl ?? ''}
+                        onChange={(e) => {
+                          const r = Number(e.target.value) || 0;
+                          const qtl = Number(editingEntry.weight_quintals || ((editingEntry.bags_lifted || 0) * 0.375));
+                          const totAmt = computePrivateDispatchAmount(qtl, r);
+                          setEditingEntry({
+                            ...editingEntry,
+                            private_rate_per_qtl: r || undefined,
+                            private_total_amount: totAmt || undefined,
+                          });
+                        }}
+                        className="w-full p-2 bg-white border border-emerald-300 rounded-lg font-mono font-bold text-emerald-950"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-emerald-900 font-bold mb-0.5">ਕੁੱਲ ਰਕਮ (₹):</label>
+                      <input
+                        type="number"
+                        value={editingEntry.private_total_amount ?? ''}
+                        onChange={(e) =>
+                          setEditingEntry({
+                            ...editingEntry,
+                            private_total_amount: Number(e.target.value) || 0,
+                          })
+                        }
+                        className="w-full p-2 bg-white border border-emerald-300 rounded-lg font-mono font-bold text-emerald-950"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-emerald-900 font-bold mb-0.5">ਰਕਮ ਪ੍ਰਾਪਤ (Received ₹):</label>
+                      <input
+                        type="number"
+                        value={editingEntry.private_amount_received ?? 0}
+                        onChange={(e) => {
+                          const rec = Number(e.target.value) || 0;
+                          const tot = Number(editingEntry.private_total_amount || 0);
+                          setEditingEntry({
+                            ...editingEntry,
+                            private_amount_received: rec,
+                            private_payment_status:
+                              tot > 0 && rec >= tot ? 'Received' : rec > 0 ? 'Partial' : 'Pending',
+                          });
+                        }}
+                        className="w-full p-2 bg-white border border-emerald-300 rounded-lg font-mono font-bold text-emerald-950"
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Destination Sheller & Godown */}
